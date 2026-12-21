@@ -1,0 +1,26 @@
+[workspace]
+# Herald is consumed as a tagged git dependency, not from a registry.
+publish = false
+semver_check = false
+
+[[package]]
+name = "herald"
+release = true
+# Every crate in the workspace shares one version, carried by one tag.
+version_group = "workspace"
+git_tag_name = "herald-v{{ version }}"
+
+[[package]]
+name = "herald-boundary"
+release = false
+version_group = "workspace"
+
+[[package]]
+name = "herald-http"
+release = false
+version_group = "workspace"
+
+[[package]]
+name = "herald-mcp"
+release = false
+version_group = "workspace"
