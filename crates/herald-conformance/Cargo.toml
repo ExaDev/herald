@@ -1,0 +1,20 @@
+[package]
+name = "herald-conformance"
+version = "0.1.1"
+edition = "2024"
+license = "MIT"
+description = "Runs one set of cases through every surface a Herald product exposes and checks they agree"
+
+[dependencies]
+axum = "0.8"
+herald = { path = "../.." }
+herald-boundary = { path = "../herald-boundary" }
+herald-http = { path = "../herald-http" }
+herald-mcp = { path = "../herald-mcp" }
+reqwest = { version = "0.12", default-features = false, features = ["json"] }
+rmcp = { version = "3.8.0", features = ["client", "server", "transport-io"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "macros", "net", "time"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time"] }

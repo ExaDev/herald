@@ -29,3 +29,8 @@ version_group = "workspace"
 name = "herald-wasm-test"
 release = false
 version_group = "workspace"
+
+[[package]]
+name = "herald-conformance"
+release = false
+version_group = "workspace"
