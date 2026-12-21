@@ -1826,7 +1826,8 @@ async fn the_capability_list_is_typed_in_the_document() {
             "output_schema",
             "error_schema",
             "confirmation_required",
-            "support"
+            "support",
+            "metadata"
         ])
     );
     let listed = w.get("alice-token", "/capabilities").await.body;

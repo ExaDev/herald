@@ -1,7 +1,8 @@
 //! The protocol-free surface every adapter calls. It owns no protocol: an adapter authenticates its caller into a [`Principal`], names its [`Surface`], and maps this service's results onto its own messages. Exposure, identity, idempotency and error typing are therefore decided once.
 
 use crate::{
-    Cancellation, CapabilityId, DispatchError, Dispatcher, Kind, Metadata, Outcome, Request, Support,
+    Cancellation, CapabilityId, DispatchError, Dispatcher, Kind, Metadata, Outcome, Request,
+    Support,
     exposure::{Exposure, Surface},
     runtime::{OperationEvent, OperationId, OperationView, Runtime, Started},
     wire::{ErrorCode, WireError},
