@@ -4,12 +4,14 @@ use crate::CapabilityId;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// A way of reaching capabilities. Stdio MCP and network MCP are both `Mcp`: one policy covers a protocol however it is carried.
+/// A way of reaching capabilities. Stdio MCP and network MCP are both `Mcp`: one policy covers a protocol however it is carried. A product's command line and its terminal interface are surfaces of their own, so a capability meant for the network can be kept off them and one meant only for the local operator can be kept off the network.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Surface {
     Mcp,
     Api,
+    Cli,
+    Tui,
 }
 
 /// An explicit allow-list of capabilities per surface.
