@@ -88,6 +88,7 @@ fn request(name: &str, version: u32, input: Value) -> Request {
         identity: "permitted".into(),
         input,
         confirmed: true,
+        confirmation: None,
         context: None,
         resource: herald::Resource::Unscoped,
     }

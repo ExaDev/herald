@@ -94,6 +94,7 @@ fn request(name: &str, identity: &str, input: Value) -> Request {
         identity: identity.into(),
         input,
         confirmed: false,
+        confirmation: None,
         context: None,
         resource: herald::Resource::Unscoped,
     }

@@ -173,6 +173,13 @@ pub fn tool_input_schema(descriptor: &Descriptor) -> Value {
                     }
                 }
             });
+            if descriptor.confirmation_required {
+                wrapper["properties"]["confirmation"] = json!({
+                    "type": "string",
+                    "maxLength": herald::service::MAX_CONFIRMATION_BYTES,
+                    "description": "The challenge from a `confirmation_required` response, presented to confirm this exact request."
+                });
+            }
             for (name, definitions) in hoisted {
                 wrapper[name] = definitions;
             }

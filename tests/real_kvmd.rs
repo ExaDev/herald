@@ -278,6 +278,7 @@ fn request(name: &str) -> Request {
         identity: "operator".into(),
         input: json!({}),
         confirmed: false,
+        confirmation: None,
         context: None,
         resource: herald::Resource::Unscoped,
     }
@@ -533,6 +534,7 @@ fn request_v(version: u32, input: Value) -> Request {
         identity: "operator".into(),
         input,
         confirmed: false,
+        confirmation: None,
         context: None,
         resource: herald::Resource::Unscoped,
     }

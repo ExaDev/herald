@@ -20,8 +20,11 @@ pub const MAX_INPUT_BYTES: usize = 1 << 20;
 pub const MAX_REQUEST_BYTES: usize =
     MAX_INPUT_BYTES + ENVELOPE_ALLOWANCE_BYTES + ADAPTER_WRAPPER_ALLOWANCE_BYTES;
 
-/// What an envelope adds around its input: a full-length key (JSON writes a control character as a six-byte `\u00XX` escape, so six times its length at worst), and the field names and punctuation of `idempotency_key`, `input` and `detach`.
-const ENVELOPE_ALLOWANCE_BYTES: usize = 6 * MAX_KEY_BYTES + 128;
+/// What an envelope adds around its input: a full-length key and a full-length confirmation (JSON writes a control character as a six-byte `\u00XX` escape, so six times their length at worst), and the field names and punctuation of `idempotency_key`, `input`, `detach` and `confirmation`.
+const ENVELOPE_ALLOWANCE_BYTES: usize = 6 * (MAX_KEY_BYTES + MAX_CONFIRMATION_BYTES) + 128;
+
+/// The longest confirmation challenge a client may present. A product's challenge is issued by the product, so it fits; the bound keeps a client from sending an arbitrary string.
+pub const MAX_CONFIRMATION_BYTES: usize = 1024;
 
 /// What an adapter's own message usually adds around an envelope: for MCP, the JSON-RPC request with its fixed fields, a tool name of at most 64 bytes and a short request id. A message that carries more (a long request id, or metadata) can be refused by a transport's byte limit although its input is within bounds.
 const ADAPTER_WRAPPER_ALLOWANCE_BYTES: usize = 512;
@@ -150,6 +153,8 @@ struct Envelope {
     idempotency_key: Option<String>,
     #[serde(default, deserialize_with = "present")]
     detach: Option<bool>,
+    #[serde(default, deserialize_with = "present")]
+    confirmation: Option<String>,
 }
 
 /// A field that may be left out but not set to `null`, so what the service accepts is what the published schemas say.
@@ -168,6 +173,7 @@ pub struct Prepared {
     input: Value,
     key: Option<String>,
     detach: bool,
+    confirmation: Option<String>,
     capability: CapabilityId,
     principal: Principal,
 }
@@ -309,8 +315,8 @@ impl Service {
         };
         self.admit(&self.request(principal, capability, probe))
             .await?;
-        let (input, key, detach) = match shape {
-            Shape::Direct => (payload, None, false),
+        let (input, key, detach, confirmation) = match shape {
+            Shape::Direct => (payload, None, false, None),
             Shape::Envelope | Shape::EnvelopeWait => {
                 // Only a JSON object is an envelope. serde would also read a list as the fields in order, but then the input to authorise was never the one probed above.
                 if !payload.is_object() {
@@ -331,10 +337,32 @@ impl Service {
                         "this route does not take a detach flag",
                     ));
                 }
+                if envelope.confirmation.is_some()
+                    && !self
+                        .dispatcher
+                        .contract(capability)
+                        .is_some_and(|contract| contract.confirmation_required)
+                {
+                    return Err(WireError::new(
+                        ErrorCode::BadRequest,
+                        "this capability does not take a confirmation",
+                    ));
+                }
+                if envelope
+                    .confirmation
+                    .as_ref()
+                    .is_some_and(|c| c.len() > MAX_CONFIRMATION_BYTES)
+                {
+                    return Err(WireError::new(
+                        ErrorCode::TooLarge,
+                        "the confirmation is longer than the largest accepted",
+                    ));
+                }
                 (
                     envelope.input,
                     envelope.idempotency_key,
                     envelope.detach.unwrap_or(false),
+                    envelope.confirmation,
                 )
             }
         };
@@ -344,6 +372,7 @@ impl Service {
             input,
             key,
             detach,
+            confirmation,
             capability: capability.clone(),
             principal: principal.clone(),
         })
@@ -362,6 +391,7 @@ impl Service {
             input: prepared.input,
             // A caller's claim of consent is never taken from the wire: the product's confirmer decides.
             confirmed: false,
+            confirmation: prepared.confirmation,
             context: prepared.principal.context().cloned(),
             resource: crate::Resource::Unscoped,
         };
@@ -506,6 +536,7 @@ impl Service {
             input,
             // A caller's claim of consent is never taken from the wire: the product's confirmer decides.
             confirmed: false,
+            confirmation: None,
             context: principal.context().cloned(),
             resource: crate::Resource::Unscoped,
         }
