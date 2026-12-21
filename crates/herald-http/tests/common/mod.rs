@@ -83,6 +83,14 @@ pub async fn service(
 
 /// Serves `service` behind the boundary on a free port and returns the API's base URL.
 pub async fn serve(service: &Arc<Service>) -> (String, tokio::task::JoinHandle<()>) {
+    serve_with(service, None).await
+}
+
+/// As [`serve`], and serves streams too when given the tickets they are authorised by.
+pub async fn serve_with(
+    service: &Arc<Service>,
+    tickets: Option<herald_http::Tickets>,
+) -> (String, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let origin_policy = OriginPolicy::new(
@@ -90,16 +98,23 @@ pub async fn serve(service: &Arc<Service>) -> (String, tokio::task::JoinHandle<(
         ["https://app.example.test".to_string()],
     )
     .unwrap();
+    let authenticator: Arc<dyn Authenticator> = match &tickets {
+        Some(tickets) => herald_http::ticketed(Arc::new(Tokens), tickets.clone()),
+        None => Arc::new(Tokens),
+    };
     let boundary = Boundary::new(
-        Arc::new(Tokens),
+        authenticator,
         origin_policy,
         Limits::new(Duration::from_mins(1), 64, 64).unwrap(),
     )
     .unwrap();
-    let app = herald_boundary::Guarded::new(
-        herald_http::routes(service.clone(), &boundary).unwrap(),
-        boundary,
-    );
+    let routes = match tickets {
+        Some(tickets) => {
+            herald_http::routes_with_streams(service.clone(), &boundary, tickets).unwrap()
+        }
+        None => herald_http::routes(service.clone(), &boundary).unwrap(),
+    };
+    let app = herald_boundary::Guarded::new(routes, boundary);
     let server = tokio::spawn(async move {
         axum::serve(listener, app.into_make_service())
             .await

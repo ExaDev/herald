@@ -479,7 +479,7 @@ impl Service {
                 Ok(Executed::Call(finished(submission)?))
             }
             // A subscription and a piece of content each have a way in of their own.
-            Kind::Subscription | Kind::Content => Err(not_found()),
+            Kind::Subscription | Kind::Content | Kind::Stream => Err(not_found()),
         }
     }
 
@@ -597,6 +597,29 @@ impl Service {
             .await
             .map_err(|e| dispatch_error(&e))?;
         Ok(WireSubscription { subscription })
+    }
+
+    /// Opens the stream a prepared request names. Prepare it with [`Shape::Direct`]. Nothing is recorded or replayed, and the connection is the caller's whole hold on the stream: dropping it ends the stream, and so does cancelling.
+    pub async fn open_stream(
+        &self,
+        prepared: Prepared,
+        cancellation: Cancellation,
+    ) -> Result<crate::stream::Connection, WireError> {
+        if prepared.kind != Kind::Stream {
+            return Err(not_found());
+        }
+        let request = self.request(&prepared.principal, &prepared.capability, prepared.input);
+        self.dispatcher
+            .open_stream(request, cancellation)
+            .await
+            .map_err(|e| dispatch_error(&e))
+    }
+
+    /// Checks a prepared request's input against its capability's schema, for an adapter that wants to refuse it before anything is issued for later use. The caller was admitted by [`Service::prepare`], so this tells them nothing they may not know.
+    pub fn check_input(&self, prepared: &Prepared) -> Result<(), WireError> {
+        self.dispatcher
+            .check_input(&prepared.capability, &prepared.input)
+            .map_err(|error| dispatch_error(&error))
     }
 
     /// The verb of the content capability `capability` names, or `None` for any other. It reads the contract and authorises nothing, so an adapter calls it only after [`Service::prepare`] has admitted the caller.
