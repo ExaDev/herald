@@ -1044,6 +1044,7 @@ async fn a_tool_schema_keeps_its_own_pointers_valid_once_nested_in_the_operation
         }),
         output_schema: json!({"type": "object"}),
         error_schema: json!({"type": "object"}),
+        event_schema: None,
         confirmation_required: false,
         support: Support::Supported,
         metadata: herald::Metadata::default(),
@@ -1238,6 +1239,7 @@ fn definitions_in_input_output_and_error_schemas_resolve_in_the_published_tool_s
             "type": "object", "properties": {"why": {"$ref": "#/$defs/N"}},
             "$defs": {"N": {"type": "string"}}
         }),
+        event_schema: None,
         confirmation_required: false,
         support: Support::Supported,
         metadata: herald::Metadata::default(),
@@ -1577,6 +1579,7 @@ fn an_operation_input_nested_in_the_wrapper_names_no_dialect_of_its_own() {
         }),
         output_schema: json!({"type": "object"}),
         error_schema: json!({"type": "object"}),
+        event_schema: None,
         confirmation_required: false,
         support: Support::Supported,
         metadata: herald::Metadata::default(),

@@ -93,6 +93,9 @@ pub struct Descriptor {
     pub input_schema: Value,
     pub output_schema: Value,
     pub error_schema: Value,
+    /// What each event of a subscription looks like. Absent for a query or an operation, which have no events.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_schema: Option<Value>,
     pub confirmation_required: bool,
     pub support: Support,
     pub metadata: Metadata,
@@ -272,9 +275,7 @@ impl Service {
     pub async fn list(&self, principal: &Principal, surface: Surface) -> Vec<Descriptor> {
         let mut listed = Vec::new();
         for contract in self.dispatcher.contracts() {
-            // A subscription has no call path on these surfaces, so it is not advertised.
-            if contract.kind == Kind::Subscription || !self.exposure.exposes(surface, &contract.id)
-            {
+            if !self.exposure.exposes(surface, &contract.id) {
                 continue;
             }
             let probe = self.request(principal, &contract.id, Value::Null);
@@ -287,6 +288,8 @@ impl Service {
                 input_schema: contract.input_schema.clone(),
                 output_schema: contract.output_schema.clone(),
                 error_schema: contract.error_schema.clone(),
+                event_schema: (contract.kind == Kind::Subscription)
+                    .then(|| contract.event_schema.clone()),
                 confirmation_required: contract.confirmation_required,
                 support: contract.support.clone(),
                 metadata: contract.metadata.clone(),
@@ -529,6 +532,26 @@ impl Service {
             .collect())
     }
 
+    /// Opens the subscription a prepared request names, for exactly the caller and capability it was prepared for. Prepare it with [`Shape::Direct`]: the payload is the capability's input and nothing else, as no idempotency key or detach applies to a stream. It passes the same exposure, authorisation and bound checks as a call, so a denied caller sees `not_found` as it does for a call. A prepared request for anything but a subscription is `not_found` here, and a subscription is `not_found` to [`Service::execute`], so each kind has one way in.
+    ///
+    /// A subscription is ephemeral: events are not recorded, there is no replay and no cursor, and a client that reconnects subscribes again. The cancellation ends the stream, and the producer sees it through the handler's own [`Cancellation`].
+    pub async fn subscribe(
+        &self,
+        prepared: Prepared,
+        cancellation: Cancellation,
+    ) -> Result<WireSubscription, WireError> {
+        if prepared.kind != Kind::Subscription {
+            return Err(not_found());
+        }
+        let request = self.request(&prepared.principal, &prepared.capability, prepared.input);
+        let subscription = self
+            .dispatcher
+            .subscribe(request, cancellation)
+            .await
+            .map_err(|e| dispatch_error(&e))?;
+        Ok(WireSubscription { subscription })
+    }
+
     fn request(&self, principal: &Principal, capability: &CapabilityId, input: Value) -> Request {
         Request {
             capability: capability.clone(),
@@ -567,10 +590,23 @@ impl Service {
         self.dispatcher
             .contracts()
             .find(|c| &c.id == capability)
-            // A subscription is not callable through a service, so it looks like no capability at all.
-            .filter(|c| c.kind != Kind::Subscription)
             .map(|c| c.kind.clone())
             .ok_or_else(not_found)
+    }
+}
+
+/// An open subscription as an adapter reads it: each event is validated against the contract's event schema, and a failure is a typed [`WireError`].
+pub struct WireSubscription {
+    subscription: crate::Subscription,
+}
+
+impl WireSubscription {
+    /// The next event, or `None` when the source has finished. An event that violates the contract, or an error the source reports, is an `Err`; the stream can still continue after it.
+    pub async fn recv(&mut self) -> Option<Result<Value, WireError>> {
+        self.subscription
+            .recv()
+            .await
+            .map(|event| event.map_err(|e| dispatch_error(&e)))
     }
 }
 

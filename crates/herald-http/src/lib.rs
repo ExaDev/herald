@@ -3,6 +3,7 @@
 //! - `GET  /v1/capabilities`: the capabilities the caller may use.
 //! - `POST /v1/capabilities/{name}/{version}/call`: run to completion.
 //! - `POST /v1/capabilities/{name}/{version}/start`: return once an operation is running.
+//! - `POST /v1/capabilities/{name}/{version}/subscribe`: stream a subscription as server-sent events. The body is the capability's input, with no envelope. Each `event` frame carries one event as JSON, each `error` frame a typed error the source reported, and the stream ends when the source does or the client goes away, which cancels the producer. A subscription is ephemeral: nothing is recorded, nothing is replayed and a client that reconnects subscribes again.
 //! - `GET  /v1/operations/{id}` and `/v1/operations/{id}/events?cursor=N`: follow an operation.
 //! - `GET  /v1/openapi.json`: the client contract, generated for the caller from the descriptors.
 //!
@@ -120,6 +121,7 @@ pub fn routes(service: Arc<Service>, boundary: &Boundary) -> Result<Router, Unbo
         .route("/capabilities", get(list))
         .route("/capabilities/{name}/{version}/call", post(call))
         .route("/capabilities/{name}/{version}/start", post(start))
+        .route("/capabilities/{name}/{version}/subscribe", post(subscribe))
         .route("/operations/{id}", get(operation))
         .route("/operations/{id}/events", get(events))
         .route("/openapi.json", get(openapi))
@@ -240,6 +242,68 @@ async fn start(
     run(service, principal, admitted, path, body, Mode::Start).await
 }
 
+/// Streams a subscription as server-sent events. The client going away drops the stream, which cancels the producer, and the request's in-flight slot is held for as long as the stream is open.
+async fn subscribe(
+    State(service): State<Arc<Service>>,
+    Authenticated(principal): Authenticated,
+    admitted: Admitted,
+    path: Result<Path<(String, String)>, PathRejection>,
+    body: Result<TypedJson, Response>,
+) -> Response {
+    use axum::response::sse::{Event, KeepAlive, Sse};
+    let TypedJson(payload) = match body {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let Path((name, version)) = match path {
+        Ok(path) => path,
+        Err(rejection) => return bad_path(&rejection),
+    };
+    if let Err(error) = Service::check_bounds(&payload) {
+        return error_response(error);
+    }
+    let capability = match capability(name, &version) {
+        Ok(capability) => capability,
+        Err(error) => return error_response(error),
+    };
+    let prepared = match service
+        .prepare(&principal, SURFACE, &capability, payload, |_| Shape::Direct)
+        .await
+    {
+        Ok(prepared) => prepared,
+        Err(error) => return error_response(error),
+    };
+    let (sender, cancellation) = herald::cancellation();
+    let subscription = match service
+        .subscribe(prepared, cancellation.with_hold(admitted))
+        .await
+    {
+        Ok(subscription) => subscription,
+        Err(error) => return error_response(error),
+    };
+    let guard = OnDrop(move || {
+        let _ = sender.send(true);
+    });
+    let events = futures_util::stream::unfold(
+        (subscription, guard),
+        |(mut subscription, guard)| async move {
+            let frame = match subscription.recv().await? {
+                Ok(event) => Event::default().event("event").json_data(&event),
+                Err(error) => Event::default().event("error").json_data(&error),
+            };
+            // A value that was just parsed from JSON serialises, so an unserialisable frame is a bug here, not a runtime case.
+            let frame = frame.expect("a JSON value serialises");
+            Some((
+                Ok::<_, std::convert::Infallible>(frame),
+                (subscription, guard),
+            ))
+        },
+    );
+    Sse::new(events)
+        .keep_alive(KeepAlive::default())
+        .into_response()
+}
+
 async fn operation(
     State(service): State<Arc<Service>>,
     Authenticated(principal): Authenticated,
@@ -331,10 +395,11 @@ fn descriptor_schema() -> Value {
         "properties": {
             "id": {"type": "object", "required": ["name", "version"],
                    "properties": {"name": {"type": "string"}, "version": {"type": "integer", "minimum": 0}}},
-            "kind": {"enum": ["Query", "Operation"]},
+            "kind": {"enum": ["Query", "Operation", "Subscription"]},
             "input_schema": {},
             "output_schema": {},
             "error_schema": {},
+            "event_schema": {},
             "confirmation_required": {"type": "boolean"},
             "support": {"enum": ["Supported", "Unsupported", "Unknown"]},
             "metadata": {
@@ -417,6 +482,36 @@ pub fn document(descriptors: &[Descriptor], security: &Value) -> Value {
                 "properties": properties
             }}}
         });
+        if d.kind == Kind::Subscription {
+            let event = lift_schema(
+                d.event_schema.as_ref().unwrap_or(&json!(true)),
+                &format!("{prefix}_event"),
+                &mut schemas,
+                BASE,
+            );
+            let mut route = json!({
+                "operationId": operation_ids.unique(&d.id, "subscribe"),
+                "summary": d.metadata.title.as_deref().unwrap_or("Stream events."),
+                "x-herald-kind": d.kind,
+                "x-herald-confirmation-required": d.confirmation_required,
+                "x-herald-support": d.support,
+                "x-herald-destructive": d.metadata.destructive,
+                "x-herald-idempotent": d.metadata.idempotent,
+                // Each frame of the stream is `event: event` with one event as JSON data, or `event: error` with a typed error. The schemas are the data of those frames.
+                "x-herald-event-schema": event,
+                "x-herald-error-schema": failure,
+                "requestBody": {"required": true, "content": {"application/json": {"schema": input}}},
+                "responses": with_failures(json!({"200": {
+                    "description": "A server-sent event stream: `event` frames carry the event schema as JSON, `error` frames a typed error.",
+                    "content": {"text/event-stream": {"schema": {"type": "string"}}}
+                }}))
+            });
+            if let Some(description) = &d.metadata.description {
+                route["description"] = json!(description);
+            }
+            paths.insert(format!("{base}/subscribe"), json!({"post": route}));
+            continue;
+        }
         let result = call_result(&output, &failure);
         let route = |id: String, summary: &str, responses: Value| {
             let mut route = json!({

@@ -8,6 +8,7 @@ description = "Exposes Herald capabilities as a versioned JSON API with a genera
 
 [dependencies]
 axum = "0.8"
+futures-util = { version = "0.3.34", default-features = false }
 herald = { path = "../.." }
 herald-boundary = { path = "../herald-boundary" }
 serde = { version = "1", features = ["derive"] }
