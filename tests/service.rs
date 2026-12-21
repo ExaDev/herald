@@ -850,7 +850,11 @@ async fn shutdown_with_a_started_operation_leaves_it_to_recovery_and_the_store_f
         .await
         .expect("the store is free after shutdown");
     assert_eq!(interrupted, vec![operation.clone()]);
-    let view = reopened.get("alice", &operation).await.unwrap().unwrap();
+    let view = reopened
+        .get(&Principal::new("alice").unwrap(), &operation)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(view.state(), &OperationState::Interrupted);
 }
 
@@ -2242,19 +2246,32 @@ async fn the_authenticators_context_reaches_the_authoriser_and_the_wire_cannot_s
         .unwrap()
         .with_context(herald::Context::new(Grant("reader")));
     let bare = Principal::new("alice").unwrap();
-    let call = |p: &Principal| {
-        service.call(
-            p,
-            Surface::Api,
-            &id,
-            json!({}),
-            Some("k".into()),
-            cancellation().1,
-        )
-    };
+    async fn call_as(
+        service: &Service,
+        id: &CapabilityId,
+        p: &Principal,
+    ) -> Result<herald::service::CallResult, WireError> {
+        service
+            .call(
+                p,
+                Surface::Api,
+                id,
+                json!({}),
+                Some("k".into()),
+                cancellation().1,
+            )
+            .await
+    }
 
-    assert!(call(&reader).await.is_ok(), "the attached grant admits it");
-    let operation = call(&reader).await.unwrap().operation.unwrap();
+    assert!(
+        call_as(&service, &id, &reader).await.is_ok(),
+        "the attached grant admits it"
+    );
+    let operation = call_as(&service, &id, &reader)
+        .await
+        .unwrap()
+        .operation
+        .unwrap();
     assert!(
         service
             .operation(&reader, Surface::Api, &operation)
@@ -2263,7 +2280,7 @@ async fn the_authenticators_context_reaches_the_authoriser_and_the_wire_cannot_s
         "a read is authorised with the same grant"
     );
     assert!(
-        call(&bare).await.is_err(),
+        call_as(&service, &id, &bare).await.is_err(),
         "the same identity without the grant is denied"
     );
     assert!(
