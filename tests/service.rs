@@ -1,7 +1,7 @@
 use herald::exposure::{Exposure, Surface};
 use herald::runtime::{
     MemoryOperationStore, OperationId, OperationRecord, OperationState, OperationStore,
-    Reservation, Runtime, StoreBounds, StoreError,
+    Reservation, RunningLimit, Runtime, StoreBounds, StoreError,
 };
 use herald::service::{
     Executed, MAX_INPUT_BYTES, MAX_KEY_BYTES, MAX_REQUEST_BYTES, Mode as ServiceMode, Principal,
@@ -2158,4 +2158,134 @@ fn a_contract_whose_schema_cannot_be_published_unchanged_is_refused_at_registrat
         json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object"});
     d.register(ok, work())
         .expect("the supported dialect is accepted");
+}
+
+/// A product's authenticator attaches data to a principal, and the product's ports read it from the request. The same data reaches the authoriser for a call, an operation read and an events read, because each is authorised for the principal that made it, and nothing a caller puts in the input can set it.
+#[tokio::test]
+async fn the_authenticators_context_reaches_the_authoriser_and_the_wire_cannot_set_it() {
+    #[derive(Debug, PartialEq)]
+    struct Grant(&'static str);
+
+    struct Reads(std::sync::Mutex<Vec<Option<&'static str>>>);
+    impl Authorizer for Reads {
+        fn authorize<'a>(&'a self, r: &'a Request, _: &'a Contract) -> PortFuture<'a, bool> {
+            let seen = r
+                .context
+                .as_ref()
+                .and_then(|c| c.get::<Grant>())
+                .map(|g| g.0);
+            self.0.lock().unwrap().push(seen);
+            Box::pin(async move { seen == Some("reader") })
+        }
+    }
+    impl Confirmer for Reads {
+        fn confirm<'a>(&'a self, _: &'a Request, _: &'a Contract) -> PortFuture<'a, bool> {
+            Box::pin(async { true })
+        }
+    }
+    impl Clock for Reads {
+        fn now(&self) -> u64 {
+            0
+        }
+    }
+    impl Observer for Reads {
+        fn finished(&self, _: &Request, _: u64, _: &Result<Outcome, DispatchError>) {}
+        fn subscription_opened(&self, _: &Request, _: u64, _: &Result<(), DispatchError>) {}
+    }
+    struct Echo;
+    impl Handler for Echo {
+        fn invoke<'a>(&'a self, r: &'a Request, _: Cancellation) -> PortFuture<'a, Outcome> {
+            Box::pin(async move { Outcome::Success(json!({"input": r.input})) })
+        }
+    }
+
+    let policy = Arc::new(Reads(Default::default()));
+    let mut d = Dispatcher::new(
+        policy.clone(),
+        policy.clone(),
+        policy.clone(),
+        policy.clone(),
+    );
+    let id = CapabilityId {
+        name: "ctx".into(),
+        version: 1,
+    };
+    d.register(
+        Contract {
+            id: id.clone(),
+            kind: Kind::Operation,
+            input_schema: json!({"type": "object"}),
+            output_schema: json!({"type": "object"}),
+            error_schema: json!({"type": "object"}),
+            event_schema: json!(true),
+            required_capabilities: vec![],
+            confirmation_required: false,
+            support: Support::Supported,
+            metadata: herald::Metadata::default(),
+        },
+        Arc::new(Echo),
+    )
+    .unwrap();
+    let (runtime, _) = Runtime::open_limited(
+        Arc::new(d),
+        Arc::new(MemoryOperationStore::default()),
+        RunningLimit::new(8, 8, Duration::from_secs(60)).unwrap(),
+    )
+    .await
+    .unwrap();
+    let service = Service::new(
+        Arc::new(runtime),
+        Exposure::none().allow(Surface::Api, id.clone()),
+    );
+
+    let reader = Principal::new("alice")
+        .unwrap()
+        .with_context(herald::Context::new(Grant("reader")));
+    let bare = Principal::new("alice").unwrap();
+    let call = |p: &Principal| {
+        service.call(
+            p,
+            Surface::Api,
+            &id,
+            json!({}),
+            Some("k".into()),
+            cancellation().1,
+        )
+    };
+
+    assert!(call(&reader).await.is_ok(), "the attached grant admits it");
+    let operation = call(&reader).await.unwrap().operation.unwrap();
+    assert!(
+        service
+            .operation(&reader, Surface::Api, &operation)
+            .await
+            .is_ok(),
+        "a read is authorised with the same grant"
+    );
+    assert!(
+        call(&bare).await.is_err(),
+        "the same identity without the grant is denied"
+    );
+    assert!(
+        service
+            .operation(&bare, Surface::Api, &operation)
+            .await
+            .is_err(),
+        "and so is a read without it"
+    );
+
+    // A caller cannot supply a context: a request deserialised from the wire has none.
+    let wire = json!({
+        "capability": {"name": "ctx", "version": 1},
+        "identity": "alice",
+        "input": {},
+        "confirmed": false,
+        "context": {"Grant": "reader"},
+    });
+    let parsed: Request = serde_json::from_value(wire).unwrap();
+    assert_eq!(parsed.context, None);
+    assert!(
+        policy.0.lock().unwrap().iter().any(|s| s.is_none()),
+        "the authoriser did see a request with no context"
+    );
 }

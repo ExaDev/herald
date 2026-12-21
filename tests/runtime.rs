@@ -6,6 +6,7 @@ use herald::runtime::{
 use herald::{
     Authorizer, Cancellation, CapabilityId, Clock, Confirmer, Contract, DispatchError, Dispatcher,
     Handler, Kind, Observer, Outcome, PortFuture, Request, Support, cancellation,
+    service::Principal,
 };
 use serde_json::json;
 use std::sync::{
@@ -13,6 +14,10 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
 };
 use std::time::Duration;
+
+fn who(identity: &str) -> Principal {
+    Principal::new(identity).unwrap()
+}
 
 struct Ports {
     allow: AtomicBool,
@@ -117,6 +122,7 @@ fn request(identity: &str, input: serde_json::Value) -> Request {
         identity: identity.into(),
         input,
         confirmed: false,
+        context: None,
     }
 }
 async fn open(d: &Arc<Dispatcher>, store: &Arc<MemoryOperationStore>) -> Runtime {
@@ -279,7 +285,7 @@ fn an_operation_lost_with_its_host_reads_as_unknown_after_restart_and_is_never_r
             "the handler ran only before the loss"
         );
         let states: Vec<_> = runtime
-            .get("a", &retry.id)
+            .get(&who("a"), &retry.id)
             .await
             .unwrap()
             .unwrap()
@@ -331,7 +337,7 @@ async fn dropping_the_caller_does_not_abandon_the_operation() {
     gate.notify_one();
     let record = loop {
         let record = runtime
-            .get("a", &herald_id("a", "k"))
+            .get(&who("a"), &herald_id("a", "k"))
             .await
             .unwrap()
             .unwrap();
@@ -420,7 +426,11 @@ async fn a_panicking_handler_is_recorded_as_interrupted_not_left_accepted() {
         .submit(request("a", json!({})), "k".into(), live())
         .await;
     assert_eq!(submission.result, Err(DispatchError::OutcomeLost));
-    let record = runtime.get("a", &submission.id).await.unwrap().unwrap();
+    let record = runtime
+        .get(&who("a"), &submission.id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(record.state(), &OperationState::Interrupted);
 }
 
@@ -457,9 +467,9 @@ async fn a_revoked_caller_can_no_longer_read_its_own_operation() {
     let done = runtime
         .submit(request("a", json!({})), "k".into(), live())
         .await;
-    assert!(runtime.get("a", &done.id).await.unwrap().is_some());
+    assert!(runtime.get(&who("a"), &done.id).await.unwrap().is_some());
     ports.allow.store(false, Ordering::SeqCst);
-    assert_eq!(runtime.get("a", &done.id).await.unwrap(), None);
+    assert_eq!(runtime.get(&who("a"), &done.id).await.unwrap(), None);
 }
 
 #[tokio::test]
@@ -489,21 +499,21 @@ async fn clients_read_events_from_their_own_cursor() {
     let done = runtime
         .submit(request("a", json!({})), "k".into(), live())
         .await;
-    let all = runtime.events_after("a", &done.id, 0).await.unwrap();
+    let all = runtime.events_after(&who("a"), &done.id, 0).await.unwrap();
     assert_eq!(all.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![0, 1]);
-    let after_first = runtime.events_after("a", &done.id, 1).await.unwrap();
+    let after_first = runtime.events_after(&who("a"), &done.id, 1).await.unwrap();
     assert_eq!(after_first.len(), 1);
     assert!(matches!(after_first[0].state, OperationState::Completed(_)));
     assert!(
         runtime
-            .events_after("a", &done.id, 2)
+            .events_after(&who("a"), &done.id, 2)
             .await
             .unwrap()
             .is_empty()
     );
     assert!(
         runtime
-            .events_after("a", &OperationId("missing".into()), 0)
+            .events_after(&who("a"), &OperationId("missing".into()), 0)
             .await
             .is_err()
     );
@@ -526,7 +536,7 @@ async fn a_request_cancelled_before_dispatch_leaves_no_record() {
         submission.result,
         Err(DispatchError::CancelledBeforeDispatch)
     );
-    assert_eq!(runtime.get("a", &submission.id).await.unwrap(), None);
+    assert_eq!(runtime.get(&who("a"), &submission.id).await.unwrap(), None);
     // The same key is then free for a fresh attempt.
     let fresh = runtime
         .submit(request("a", json!({})), "k".into(), live())
@@ -593,25 +603,25 @@ struct Loopback(Arc<Runtime>);
 impl Transport for Loopback {
     fn submit<'a>(
         &'a self,
-        identity: String,
+        principal: Principal,
         envelope: SubmitEnvelope,
     ) -> PortFuture<'a, Result<Submission, TransportError>> {
         Box::pin(async move {
             let wire = serde_json::to_string(&envelope).unwrap();
             let received: SubmitEnvelope = serde_json::from_str(&wire).unwrap();
-            let reply = self.0.handle(&identity, received, live()).await;
+            let reply = self.0.handle(&principal, received, live()).await;
             Ok(serde_json::from_str(&serde_json::to_string(&reply).unwrap()).unwrap())
         })
     }
     fn events_after<'a>(
         &'a self,
-        identity: String,
+        principal: Principal,
         id: OperationId,
         cursor: u64,
     ) -> PortFuture<'a, Result<Vec<OperationEvent>, TransportError>> {
         Box::pin(async move {
             self.0
-                .events_after(&identity, &id, cursor)
+                .events_after(&principal, &id, cursor)
                 .await
                 .map_err(|e| TransportError(e.0))
         })
@@ -632,11 +642,11 @@ async fn a_remote_client_retrying_after_a_lost_reply_gets_the_same_outcome() {
         request: request("a", json!({"x": 1})),
         key: "k".into(),
     };
-    let first = remote.submit("a".into(), envelope.clone()).await.unwrap();
-    let redelivered = remote.submit("a".into(), envelope).await.unwrap();
+    let first = remote.submit(who("a"), envelope.clone()).await.unwrap();
+    let redelivered = remote.submit(who("a"), envelope).await.unwrap();
     assert_eq!(first, redelivered);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
-    let events = remote.events_after("a".into(), first.id, 0).await.unwrap();
+    let events = remote.events_after(who("a"), first.id, 0).await.unwrap();
     assert_eq!(events.len(), 2);
 }
 
@@ -651,9 +661,9 @@ async fn another_callers_operation_reads_as_absent() {
     let mine = runtime
         .submit(request("a", json!({"secret": 1})), "k".into(), live())
         .await;
-    assert!(runtime.get("a", &mine.id).await.unwrap().is_some());
-    assert_eq!(runtime.get("b", &mine.id).await.unwrap(), None);
-    assert!(runtime.events_after("b", &mine.id, 0).await.is_err());
+    assert!(runtime.get(&who("a"), &mine.id).await.unwrap().is_some());
+    assert_eq!(runtime.get(&who("b"), &mine.id).await.unwrap(), None);
+    assert!(runtime.events_after(&who("b"), &mine.id, 0).await.is_err());
 }
 
 /// Returns an object where the contract promises another shape.
@@ -693,7 +703,11 @@ async fn a_response_that_violates_its_contract_is_recorded_as_unknown_not_left_a
         submission.result,
         Err(DispatchError::InvalidOutput(_))
     ));
-    let record = runtime.get("a", &submission.id).await.unwrap().unwrap();
+    let record = runtime
+        .get(&who("a"), &submission.id)
+        .await
+        .unwrap()
+        .unwrap();
     assert!(
         matches!(
             record.state(),
@@ -812,7 +826,7 @@ async fn a_failure_before_admission_does_not_interrupt_another_live_attempt() {
     release.notify_one();
     let first = first.await.unwrap();
     assert!(matches!(first.result, Ok(Outcome::Success(_))));
-    let record = runtime.get("a", &first.id).await.unwrap().unwrap();
+    let record = runtime.get(&who("a"), &first.id).await.unwrap().unwrap();
     assert!(
         matches!(record.state(), OperationState::Completed(_)),
         "the live attempt must still complete: {:?}",
@@ -877,8 +891,8 @@ async fn a_read_is_authorised_against_the_input_the_operation_was_submitted_with
         .submit(request("a", json!({"resource": "y"})), "ky".into(), live())
         .await;
     ports.deny_x.store(true, Ordering::SeqCst); // the caller is revoked from resource x only
-    assert_eq!(runtime.get("a", &on_x.id).await.unwrap(), None);
-    assert!(runtime.get("a", &on_y.id).await.unwrap().is_some());
+    assert_eq!(runtime.get(&who("a"), &on_x.id).await.unwrap(), None);
+    assert!(runtime.get(&who("a"), &on_y.id).await.unwrap().is_some());
 }
 
 #[tokio::test]
@@ -1064,7 +1078,7 @@ async fn detached_operations_are_bounded_per_caller_and_overall_and_a_retry_of_a
         "refused requests ran nothing"
     );
     assert!(
-        runtime.get("a", &refused.id).await.unwrap().is_none(),
+        runtime.get(&who("a"), &refused.id).await.unwrap().is_none(),
         "a refused request leaves no record"
     );
     // Shutting down stops the stalled handlers and frees the slots with them.
@@ -1107,7 +1121,7 @@ async fn a_handler_still_running_at_the_ceiling_is_stopped_and_recorded_as_inter
         .submit(request("a", json!({})), "k".into(), live())
         .await;
     assert_eq!(lost.result, Err(DispatchError::OutcomeLost));
-    let view = runtime.get("a", &lost.id).await.unwrap().unwrap();
+    let view = runtime.get(&who("a"), &lost.id).await.unwrap().unwrap();
     assert_eq!(view.state(), &OperationState::Interrupted);
     // Its slot came back, and the key reads as interrupted instead of running again.
     let retry = runtime
@@ -1171,7 +1185,7 @@ async fn a_confirmation_claimed_in_an_envelope_is_not_taken_from_the_wire() {
     claimed.confirmed = true;
     let result = runtime
         .handle(
-            "a",
+            &who("a"),
             SubmitEnvelope {
                 request: claimed,
                 key: "k".into(),
@@ -1268,7 +1282,7 @@ async fn a_read_that_races_the_first_attempt_never_shows_a_running_operation_as_
     let reader = {
         let runtime = runtime.clone();
         let id = id.clone();
-        tokio::spawn(async move { runtime.get("a", &id).await.unwrap() })
+        tokio::spawn(async move { runtime.get(&who("a"), &id).await.unwrap() })
     };
     // Let the reader reach the store before the attempt starts.
     tokio::task::yield_now().await;
@@ -1327,14 +1341,15 @@ async fn a_detached_operation_past_the_ceiling_is_interrupted_and_frees_its_slot
     };
     assert_eq!(full.result, Err(DispatchError::Unavailable));
     assert_eq!(
-        runtime.get("a", &id).await.unwrap().unwrap().state(),
+        runtime.get(&who("a"), &id).await.unwrap().unwrap().state(),
         &OperationState::Accepted
     );
     // Time passes beyond the ceiling.
     tokio::time::advance(Duration::from_secs(61)).await;
     // The ceiling stops the handler and records the interruption on the supervising task, which gets its turn as the reads below yield.
     tokio::time::timeout(Duration::from_secs(30), async {
-        while runtime.get("a", &id).await.unwrap().unwrap().state() != &OperationState::Interrupted
+        while runtime.get(&who("a"), &id).await.unwrap().unwrap().state()
+            != &OperationState::Interrupted
         {
             tokio::task::yield_now().await;
         }
@@ -1456,7 +1471,7 @@ async fn a_read_is_not_held_up_by_a_steady_stream_of_starts_elsewhere() {
         })
         .collect();
     for _ in 0..20 {
-        let view = tokio::time::timeout(Duration::from_secs(30), runtime.get("a", &kept.id))
+        let view = tokio::time::timeout(Duration::from_secs(30), runtime.get(&who("a"), &kept.id))
             .await
             .expect("a read finishes while starts continue elsewhere")
             .unwrap()
@@ -1560,7 +1575,7 @@ async fn a_caller_at_its_quota_is_turned_away_for_a_new_key_but_not_for_a_replay
     assert_eq!(full.result, Err(DispatchError::Unavailable));
     // A full quota is a store's verdict after the request was admitted, so the observer is told, as it is of a key conflict.
     assert_eq!(ports.unavailable_reported.load(Ordering::SeqCst), 1);
-    assert!(runtime.get("a", &full.id).await.unwrap().is_none());
+    assert!(runtime.get(&who("a"), &full.id).await.unwrap().is_none());
     assert_eq!(
         calls.load(Ordering::SeqCst),
         2,
@@ -1604,7 +1619,7 @@ async fn a_finished_record_older_than_the_retention_is_dropped_and_a_running_one
         .submit(request("a", json!({})), "2".into(), live())
         .await;
     assert!(after.result.is_ok(), "{:?}", after.result);
-    assert!(runtime.get("a", &first.id).await.unwrap().is_none());
+    assert!(runtime.get(&who("a"), &first.id).await.unwrap().is_none());
     runtime.shutdown().await;
 
     let stalled_clock = Arc::new(HandClock::default());
@@ -1622,7 +1637,7 @@ async fn a_finished_record_older_than_the_retention_is_dropped_and_a_running_one
         .await;
     assert_eq!(refused.result, Err(DispatchError::Unavailable));
     assert!(
-        runtime.get("a", &running).await.unwrap().is_some(),
+        runtime.get(&who("a"), &running).await.unwrap().is_some(),
         "an operation still running is never dropped"
     );
     runtime.shutdown().await;

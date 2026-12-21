@@ -188,6 +188,7 @@ async fn pinned_kvm_device_status_is_read_through_dispatch() {
         identity: "allowed".into(),
         input: json!({}),
         confirmed: false,
+        context: None,
     };
     dispatcher
         .register(spec, Arc::new(DeviceRead(device.clone())))
@@ -212,6 +213,7 @@ async fn pinned_kvm_device_preserves_ambiguous_control_without_retry() {
         identity: "allowed".into(),
         input: json!({}),
         confirmed: true,
+        context: None,
     };
     dispatcher
         .register(spec, Arc::new(DeviceAdapter(device.clone())))
@@ -238,6 +240,7 @@ async fn cancelling_an_in_flight_kvm_control_reports_unknown_without_retry() {
         identity: "allowed".into(),
         input: json!({}),
         confirmed: true,
+        context: None,
     };
     dispatcher
         .register(spec, Arc::new(CancellableControl(device.clone())))

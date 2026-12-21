@@ -28,7 +28,10 @@ const ADAPTER_WRAPPER_ALLOWANCE_BYTES: usize = 512;
 
 /// An authenticated caller. Construct one only from a verified credential, in the product's authenticator or at a transport whose peer the product chose (a stdio parent): its identity replaces anything the caller claims about itself, and nothing in this crate checks how it was made.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Principal(String);
+pub struct Principal {
+    identity: String,
+    context: Option<crate::Context>,
+}
 
 /// The service's runtime was opened without a bound on running operations, so it cannot be served to callers over a network. Open it with `Runtime::open_limited`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,11 +58,27 @@ impl Principal {
         if identity.is_empty() {
             return Err(EmptyIdentity);
         }
-        Ok(Self(identity))
+        Ok(Self {
+            identity,
+            context: None,
+        })
     }
+
+    /// Attaches product data the authenticator verified, which the product's ports read from [`Request::context`]. It is not part of the idempotency scope: that is the identity alone.
+    #[must_use]
+    pub fn with_context(mut self, context: crate::Context) -> Self {
+        self.context = Some(context);
+        self
+    }
+
     /// The identity the authenticating boundary or the product named.
     pub fn identity(&self) -> &str {
-        &self.0
+        &self.identity
+    }
+
+    /// The product data attached by the authenticator, if any.
+    pub fn context(&self) -> Option<&crate::Context> {
+        self.context.as_ref()
     }
 }
 
@@ -150,7 +169,7 @@ pub struct Prepared {
     key: Option<String>,
     detach: bool,
     capability: CapabilityId,
-    identity: String,
+    principal: Principal,
 }
 
 impl Prepared {
@@ -326,7 +345,7 @@ impl Service {
             key,
             detach,
             capability: capability.clone(),
-            identity: principal.identity().to_owned(),
+            principal: principal.clone(),
         })
     }
 
@@ -339,10 +358,11 @@ impl Service {
     ) -> Result<Executed, WireError> {
         let request = Request {
             capability: prepared.capability,
-            identity: prepared.identity,
+            identity: prepared.principal.identity().to_owned(),
             input: prepared.input,
             // A caller's claim of consent is never taken from the wire: the product's confirmer decides.
             confirmed: false,
+            context: prepared.principal.context().cloned(),
         };
         let start = match (mode, prepared.kind.clone()) {
             (Mode::Start, Kind::Operation) => true,
@@ -451,7 +471,7 @@ impl Service {
     ) -> Result<OperationView, WireError> {
         let view = self
             .runtime
-            .get(principal.identity(), id)
+            .get(principal, id)
             .await
             .map_err(store)?
             .ok_or_else(operation_not_found)?;
@@ -485,6 +505,7 @@ impl Service {
             input,
             // A caller's claim of consent is never taken from the wire: the product's confirmer decides.
             confirmed: false,
+            context: principal.context().cloned(),
         }
     }
 

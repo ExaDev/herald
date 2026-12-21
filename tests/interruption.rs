@@ -90,6 +90,7 @@ async fn detached_operation_finishes_after_caller_drops_handle() {
             identity: "test".into(),
             input: json!(null),
             confirmed: false,
+            context: None,
         },
         signal,
     );
@@ -140,6 +141,7 @@ async fn dropping_a_started_handler_reports_unknown_outcome() {
             identity: "test".into(),
             input: json!(null),
             confirmed: false,
+            context: None,
         },
         signal,
     ));

@@ -86,6 +86,7 @@ fn request(name: &str, version: u32, input: Value) -> Request {
         identity: "permitted".into(),
         input,
         confirmed: true,
+        context: None,
     }
 }
 #[tokio::test]
