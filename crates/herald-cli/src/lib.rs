@@ -388,7 +388,10 @@ pub fn derive<'a>(
     let mut leaves: Vec<(Vec<String>, Command)> = Vec::new();
     for contract in contracts {
         if !exposure.exposes(Surface::Cli, &contract.id)
-            || matches!(contract.kind, Kind::Subscription | Kind::Content)
+            || matches!(
+                contract.kind,
+                Kind::Subscription | Kind::Content | Kind::Stream
+            )
         {
             continue;
         }

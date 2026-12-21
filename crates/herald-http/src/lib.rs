@@ -13,6 +13,9 @@
 //!
 //! A `call` that the client abandons cancels the handler cooperatively, whether it is a query or an operation, and the request's in-flight slot is held until the handler returns. A `start` is detached: its request does not cancel it, and it gives the slot back at once.
 
+mod streams;
+pub use streams::{MAX_OUTSTANDING_TICKETS, TICKET_PROTOCOL, Tickets, ticketed};
+
 use axum::{
     Extension, Json, Router,
     extract::{
@@ -117,9 +120,26 @@ impl<F: FnMut()> Drop for OnDrop<F> {
 ///
 /// Fails if the service's runtime has no bound on running operations: `/start` leaves work running after its request ends, and nothing else limits how much a caller can leave.
 pub fn routes(service: Arc<Service>, boundary: &Boundary) -> Result<Router, UnboundedRuntime> {
+    build(service, boundary, None)
+}
+
+/// As [`routes`], and serves streams too: `POST /v1/capabilities/{name}/{version}/stream` answers with a ticket, and `GET /v1/streams` opens the stream the ticket was issued for over WebSocket (see [`mod@streams`]). The boundary's authenticator must be one [`ticketed`] with the same `tickets`, or a browser's WebSocket, which carries no credentials, is refused.
+pub fn routes_with_streams(
+    service: Arc<Service>,
+    boundary: &Boundary,
+    tickets: Tickets,
+) -> Result<Router, UnboundedRuntime> {
+    build(service, boundary, Some(tickets))
+}
+
+fn build(
+    service: Arc<Service>,
+    boundary: &Boundary,
+    tickets: Option<Tickets>,
+) -> Result<Router, UnboundedRuntime> {
     service.require_running_limit()?;
     let security = boundary.security_scheme();
-    let api = Router::new()
+    let mut api = Router::new()
         .route("/capabilities", get(list))
         .route("/capabilities/{name}/{version}/call", post(call))
         .route("/capabilities/{name}/{version}/start", post(start))
@@ -134,7 +154,14 @@ pub fn routes(service: Arc<Service>, boundary: &Boundary) -> Result<Router, Unbo
         .route("/operations/{id}", get(operation))
         .route("/operations/{id}/events", get(events))
         .route("/operations/{id}/cancel", post(cancel))
-        .route("/openapi.json", get(openapi))
+        .route("/openapi.json", get(openapi));
+    if let Some(tickets) = tickets {
+        api = api
+            .route("/capabilities/{name}/{version}/stream", post(stream_ticket))
+            .route("/streams", get(stream_open))
+            .layer(Extension(tickets));
+    }
+    let api = api
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES))
@@ -582,6 +609,112 @@ async fn content_remove(
     }
 }
 
+/// Issues a ticket for a stream: the request is admitted as for a call, so a caller who may not open the stream learns nothing and gets no ticket.
+async fn stream_ticket(
+    State(service): State<Arc<Service>>,
+    Extension(tickets): Extension<Tickets>,
+    Authenticated(principal): Authenticated,
+    path: Result<Path<(String, String)>, PathRejection>,
+    body: Result<TypedJson, Response>,
+) -> Response {
+    let TypedJson(payload) = match body {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    let Path((name, version)) = match path {
+        Ok(path) => path,
+        Err(rejection) => return bad_path(&rejection),
+    };
+    if let Err(error) = Service::check_bounds(&payload) {
+        return error_response(error);
+    }
+    let capability = match capability(name, &version) {
+        Ok(capability) => capability,
+        Err(error) => return error_response(error),
+    };
+    let prepared = match service
+        .prepare(&principal, SURFACE, &capability, payload, |_| Shape::Direct)
+        .await
+    {
+        Ok(prepared) => prepared,
+        Err(error) => return error_response(error),
+    };
+    if *prepared.kind() != Kind::Stream {
+        return error_response(WireError::new(ErrorCode::NotFound, "no such capability"));
+    }
+    if let Err(error) = service.check_input(&prepared) {
+        return error_response(error);
+    }
+    match tickets.issue(principal, capability, prepared.input().clone()) {
+        Some(ticket) => (
+            StatusCode::CREATED,
+            Json(json!({
+                "ticket": ticket,
+                "protocol": format!("{}{ticket}", TICKET_PROTOCOL),
+                "expires_in": tickets.ttl().as_secs()
+            })),
+        )
+            .into_response(),
+        None => error_response(WireError::new(
+            ErrorCode::Unavailable,
+            "too many streams are waiting to be opened",
+        )),
+    }
+}
+
+/// Opens the stream a ticket was issued for. The ticket is used up whatever happens next, and the request is admitted again, so a caller the product no longer admits gets no stream.
+async fn stream_open(
+    State(service): State<Arc<Service>>,
+    Extension(tickets): Extension<Tickets>,
+    Authenticated(principal): Authenticated,
+    admitted: Admitted,
+    headers: axum::http::HeaderMap,
+    ws: axum::extract::ws::WebSocketUpgrade,
+) -> Response {
+    let Some(ticket) = streams::ticket_of(&headers) else {
+        return error_response(WireError::new(
+            ErrorCode::Unauthenticated,
+            "a stream needs a ticket",
+        ));
+    };
+    let Some(issued) = tickets.redeem(&ticket) else {
+        return error_response(WireError::new(
+            ErrorCode::Unauthenticated,
+            "the ticket is not valid",
+        ));
+    };
+    // The caller the boundary named is the one the ticket was issued to, so this is a check that the two agree.
+    if issued.principal.identity() != principal.identity() {
+        return error_response(WireError::new(
+            ErrorCode::Unauthenticated,
+            "the ticket is not valid",
+        ));
+    }
+    let prepared = match service
+        .prepare(
+            &issued.principal,
+            SURFACE,
+            &issued.capability,
+            issued.input,
+            |_| Shape::Direct,
+        )
+        .await
+    {
+        Ok(prepared) => prepared,
+        Err(error) => return error_response(error),
+    };
+    let (stop, cancellation) = herald::cancellation();
+    let connection = match service
+        .open_stream(prepared, cancellation.with_hold(admitted))
+        .await
+    {
+        Ok(connection) => connection,
+        Err(error) => return error_response(error),
+    };
+    ws.protocols([format!("{TICKET_PROTOCOL}{ticket}")])
+        .on_upgrade(move |socket| streams::bridge(socket, connection, stop))
+}
+
 async fn operation(
     State(service): State<Arc<Service>>,
     Authenticated(principal): Authenticated,
@@ -693,7 +826,8 @@ fn descriptor_schema() -> Value {
         "properties": {
             "id": {"type": "object", "required": ["name", "version"],
                    "properties": {"name": {"type": "string"}, "version": {"type": "integer", "minimum": 0}}},
-            "kind": {"enum": ["Query", "Operation", "Subscription"]},
+            "kind": {"enum": ["Query", "Operation", "Subscription", "Content", "Stream"]},
+            "content": {},
             "input_schema": {},
             "output_schema": {},
             "error_schema": {},
@@ -797,6 +931,7 @@ pub fn document(descriptors: &[Descriptor], security: &Value) -> Value {
         responses
     };
     let mut operation_ids = OperationIds::default();
+    let mut has_streams = false;
     for (index, d) in descriptors.iter().enumerate() {
         let base = format!("{API_PREFIX}/capabilities/{}/{}", d.id.name, d.id.version);
         let is_operation = d.kind == Kind::Operation;
@@ -874,6 +1009,29 @@ pub fn document(descriptors: &[Descriptor], security: &Value) -> Value {
             paths.insert(format!("{base}/subscribe"), json!({"post": route}));
             continue;
         }
+        if d.kind == Kind::Stream {
+            let mut route = json!({
+                "operationId": operation_ids.unique(&d.id, "stream"),
+                "summary": d.metadata.title.as_deref().unwrap_or("Open a stream."),
+                "x-herald-kind": d.kind,
+                "x-herald-confirmation-required": d.confirmation_required,
+                "x-herald-support": d.support,
+                "requestBody": {"required": true, "content": {"application/json": {"schema": input}}},
+                "responses": with_failures(json!({"201": {
+                    "description": "A single-use ticket. Open `GET /v1/streams` as a WebSocket offering the subprotocol in `protocol`.",
+                    "content": {"application/json": {"schema": {"type": "object",
+                        "required": ["ticket", "protocol", "expires_in"],
+                        "properties": {"ticket": {"type": "string"}, "protocol": {"type": "string"},
+                                       "expires_in": {"type": "integer", "minimum": 0}}}}}
+                }}))
+            });
+            if let Some(description) = &d.metadata.description {
+                route["description"] = json!(description);
+            }
+            paths.insert(format!("{base}/stream"), json!({"post": route}));
+            has_streams = true;
+            continue;
+        }
         if d.kind == Kind::Content {
             if let Some(spec) = &d.content {
                 let route = content_route(
@@ -929,6 +1087,17 @@ pub fn document(descriptors: &[Descriptor], security: &Value) -> Value {
                 )}),
             );
         }
+    }
+    if has_streams {
+        paths.insert(
+            format!("{API_PREFIX}/streams"),
+            json!({"get": {
+                "operationId": "open_stream",
+                "summary": "Open the stream a ticket was issued for, as a WebSocket.",
+                "description": "Offer the subprotocol `herald.ticket.<ticket>` and no credentials. Messages are text or binary frames in order; a reader that falls behind slows its writer.",
+                "responses": with_failures(json!({"101": {"description": "The stream is open."}}))
+            }}),
+        );
     }
     let id = json!({"name": "id", "in": "path", "required": true, "schema": {"type": "string"}});
     let json_response = |description: &str, schema: Value| json!({"description": description, "content": {"application/json": {"schema": schema}}});

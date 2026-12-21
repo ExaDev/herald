@@ -21,6 +21,7 @@ pub mod runtime;
 pub mod schema_refs;
 #[cfg(feature = "runtime")]
 pub mod service;
+pub mod stream;
 pub mod wire;
 
 /// A future returned by an injected asynchronous port.
@@ -42,6 +43,8 @@ pub enum Kind {
     Subscription,
     /// Bytes behind a name, served and received as a stream beside the capability's metadata input. See [`content`].
     Content,
+    /// A live two-way conversation, with credit-based backpressure and no record or replay. See [`stream`].
+    Stream,
 }
 
 /// A stable capability identifier and its schema version.
@@ -581,6 +584,9 @@ struct Entry {
     handler: Option<Arc<dyn Handler>>,
     subscription: Option<Arc<dyn SubscriptionHandler>>,
     content: Option<Arc<dyn content::ContentHandler>>,
+    /// Read only by `open_stream`, which spawns the handler and so needs a Tokio runtime.
+    #[cfg_attr(not(feature = "runtime"), allow(dead_code))]
+    stream: Option<Arc<dyn stream::StreamHandler>>,
     input: jsonschema::Validator,
     output: jsonschema::Validator,
     error: Arc<jsonschema::Validator>,
@@ -628,10 +634,25 @@ impl Dispatcher {
         contract: Contract,
         handler: Arc<dyn Handler>,
     ) -> Result<(), DispatchError> {
-        if matches!(contract.kind, Kind::Subscription | Kind::Content) {
+        if matches!(
+            contract.kind,
+            Kind::Subscription | Kind::Content | Kind::Stream
+        ) {
             return Err(DispatchError::WrongCapabilityKind);
         }
-        self.register_inner(contract, Some(handler), None, None)
+        self.register_inner(contract, Some(handler), None, None, None)
+    }
+
+    /// Registers a product's handler for a stream capability. The contract must be of kind [`Kind::Stream`].
+    pub fn register_stream(
+        &mut self,
+        contract: Contract,
+        handler: Arc<dyn stream::StreamHandler>,
+    ) -> Result<(), DispatchError> {
+        if contract.kind != Kind::Stream {
+            return Err(DispatchError::WrongCapabilityKind);
+        }
+        self.register_inner(contract, None, None, None, Some(handler))
     }
 
     /// Registers a product's handler for a content capability. The contract must be of kind [`Kind::Content`] and name its verb in [`Contract::content`].
@@ -643,7 +664,7 @@ impl Dispatcher {
         if contract.kind != Kind::Content || contract.content.is_none() {
             return Err(DispatchError::WrongCapabilityKind);
         }
-        self.register_inner(contract, None, None, Some(handler))
+        self.register_inner(contract, None, None, Some(handler), None)
     }
 
     /// Registers a product-owned subscription source.
@@ -655,7 +676,7 @@ impl Dispatcher {
         if contract.kind != Kind::Subscription {
             return Err(DispatchError::WrongCapabilityKind);
         }
-        self.register_inner(contract, None, Some(handler), None)
+        self.register_inner(contract, None, Some(handler), None, None)
     }
 
     fn register_inner(
@@ -664,6 +685,7 @@ impl Dispatcher {
         handler: Option<Arc<dyn Handler>>,
         subscription: Option<Arc<dyn SubscriptionHandler>>,
         content: Option<Arc<dyn content::ContentHandler>>,
+        stream: Option<Arc<dyn stream::StreamHandler>>,
     ) -> Result<(), DispatchError> {
         validate_name(&contract.id.name)?;
         if contract.content.is_some() && contract.kind != Kind::Content {
@@ -707,6 +729,7 @@ impl Dispatcher {
                 handler,
                 subscription,
                 content,
+                stream,
                 input,
                 output,
                 error: Arc::new(error),
@@ -714,6 +737,15 @@ impl Dispatcher {
             },
         );
         Ok(())
+    }
+
+    /// Whether `input` satisfies the input schema of the capability `id`, without running anything. An adapter that hands out something to be used later, such as a stream ticket, uses it to refuse a bad input when it is asked for rather than when it is used.
+    pub fn check_input(&self, id: &CapabilityId, input: &Value) -> Result<(), DispatchError> {
+        let entry = self.entries.get(id).ok_or(DispatchError::NotFound)?;
+        entry
+            .input
+            .validate(input)
+            .map_err(|e| DispatchError::InvalidInput(e.to_string()))
     }
 
     /// Whether the product's authoriser admits `request` for its registered capability, with the resource its contract declares resolved from the input. It checks nothing else.
@@ -1045,6 +1077,42 @@ impl Dispatcher {
         Ok(handler
             .remove(&resolved, precondition, cancellation)
             .await?)
+    }
+
+    /// Admits a request for the stream capability it names, records the allowed decision and starts the handler on a task of its own. The returned [`stream::Connection`] is the caller's end: dropping it, or cancelling, closes the stream, and a handler that returns ends it from the other side. Messages are neither recorded nor replayed.
+    #[cfg(feature = "runtime")]
+    pub async fn open_stream(
+        &self,
+        request: Request,
+        cancellation: Cancellation,
+    ) -> Result<stream::Connection, DispatchError> {
+        let admitted = async {
+            let (entry, resolved) = self.admit(&request, &cancellation).await?;
+            let handler = Arc::clone(
+                entry
+                    .stream
+                    .as_ref()
+                    .ok_or(DispatchError::WrongCapabilityKind)?,
+            );
+            self.audit(&resolved, &entry.contract, Decision::Allowed)
+                .await?;
+            Ok::<_, DispatchError>((handler, resolved.into_owned()))
+        }
+        .await;
+        let (handler, resolved) = match admitted {
+            Ok(admitted) => admitted,
+            Err(error) => {
+                self.report(&request, &Err(error.clone()));
+                return Err(error);
+            }
+        };
+        self.report(&request, &Ok(()));
+        let (duplex, connection) = stream::pair();
+        tokio::spawn(async move {
+            // The handler's failure ends the stream, which its caller sees as the channel closing.
+            let _ = handler.open(&resolved, duplex, cancellation).await;
+        });
+        Ok(connection)
     }
 
     async fn dispatch_inner(

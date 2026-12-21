@@ -7,8 +7,9 @@ publish = false
 description = "Exposes Herald capabilities as a versioned JSON API with a generated client contract"
 
 [dependencies]
-axum = "0.8"
-futures-util = { version = "0.3.34", default-features = false }
+axum = { version = "0.8", features = ["ws"] }
+futures-util = { version = "0.3.34", default-features = false, features = ["sink"] }
+getrandom = "0.3"
 herald = { path = "../.." }
 herald-boundary = { path = "../herald-boundary" }
 serde = { version = "1", features = ["derive"] }
@@ -22,3 +23,4 @@ rmcp = { version = "3.8.0", features = ["client", "server", "transport-io", "tra
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time"] }
 futures-util = "0.3.34"
+tokio-tungstenite = "0.30.0"

@@ -217,8 +217,8 @@ fn tool_of(descriptor: &Descriptor) -> Tool {
                     "Query {} (version {}).",
                     descriptor.id.name, descriptor.id.version
                 ),
-                // Content is not offered as a tool, so this is never shown.
-                Kind::Content => format!(
+                // Content and streams are not offered as tools, so this is never shown.
+                Kind::Content | Kind::Stream => format!(
                     "Content {} (version {}).",
                     descriptor.id.name, descriptor.id.version
                 ),
@@ -389,8 +389,8 @@ impl ServerHandler for HeraldMcp {
             .filter(|d| match d.kind {
                 Kind::Operation => true,
                 Kind::Query | Kind::Subscription => input_is_object(d),
-                // Bytes do not travel as a tool's arguments or result.
-                Kind::Content => false,
+                // Bytes and live conversations do not travel as a tool's arguments or result.
+                Kind::Content | Kind::Stream => false,
             })
             .map(tool_of)
             .collect();
