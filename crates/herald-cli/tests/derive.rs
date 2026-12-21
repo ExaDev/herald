@@ -414,3 +414,52 @@ async fn a_product_renderer_shapes_a_success_and_json_is_left_alone() {
     let result = invoke(&r.dispatcher, &call, "operator", cancellation().1).await;
     assert_eq!(derived.render(&call, &result).code, 1);
 }
+
+#[test]
+fn a_property_can_be_a_positional_argument_so_a_product_keeps_its_command_line() {
+    let r = registry(true);
+    let overrides = Overrides::new()
+        .name(id("pin.add"), Naming::new(["pin"]).positional("path_glob"))
+        .name(
+            id("pin.remove"),
+            Naming::new(["unpin"]).positional("path_glob"),
+        )
+        .name(id("pin.list"), Naming::new(["pin-list"]));
+    let (app, derived) = app(&r, &overrides);
+    let call = parse(
+        &app,
+        &derived,
+        &["pin", "photos/**", "--recursive", "--key", "k"],
+    );
+    assert_eq!(
+        call.input,
+        json!({"path_glob": "photos/**", "recursive": true})
+    );
+    // Required by the schema, so omitting it is refused, and it is no longer an option.
+    rejects(&app, &["pin"]);
+    rejects(&app, &["pin", "--path-glob", "a"]);
+    assert_eq!(
+        parse(&app, &derived, &["unpin", "a/b", "--yes"]).input,
+        json!({"path_glob": "a/b"})
+    );
+    // `--input-json` still stands in for it.
+    assert_eq!(
+        parse(
+            &app,
+            &derived,
+            &["pin", "--input-json", r#"{"path_glob": "z"}"#]
+        )
+        .input,
+        json!({"path_glob": "z"})
+    );
+    let unknown = Overrides::new()
+        .name(id("pin.add"), Naming::new(["pin"]).positional("nothing"))
+        .name(id("pin.list"), Naming::new(["pin-list"]));
+    assert_eq!(
+        derive(r.dispatcher.contracts(), &r.exposure, &unknown).unwrap_err(),
+        DeriveError::UnknownPositional {
+            capability: id("pin.add"),
+            property: "nothing".into()
+        }
+    );
+}

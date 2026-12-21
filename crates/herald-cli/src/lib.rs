@@ -34,6 +34,8 @@ pub type Renderer = fn(&Value) -> String;
 pub struct Naming {
     path: Vec<String>,
     aliases: Vec<String>,
+    /// Input properties taken as positional arguments, in this order, instead of as options.
+    positional: Vec<String>,
 }
 
 impl Naming {
@@ -42,7 +44,15 @@ impl Naming {
         Self {
             path: path.into_iter().map(Into::into).collect(),
             aliases: Vec::new(),
+            positional: Vec::new(),
         }
+    }
+
+    /// Takes the input property `property` as the next positional argument instead of as an option, so a product keeps a command line such as `pin <path>`. A positional argument is required when the schema requires the property. At most one repeated property can be positional, and it must be the last.
+    #[must_use]
+    pub fn positional(mut self, property: impl Into<String>) -> Self {
+        self.positional.push(property.into());
+        self
     }
 
     /// Also accepts `alias` in place of the command's last word.
@@ -87,6 +97,11 @@ pub enum DeriveError {
         capability: CapabilityId,
         option: String,
     },
+    /// A command names as positional an input property the schema does not have.
+    UnknownPositional {
+        capability: CapabilityId,
+        property: String,
+    },
     /// A capability's input schema does not describe an object, so it has no options to derive. It is left out of the command line rather than guessed at.
     NotAnObject { capability: CapabilityId },
 }
@@ -112,6 +127,14 @@ impl fmt::Display for DeriveError {
             Self::DuplicateOption { capability, option } => write!(
                 f,
                 "capability {}.v{} has two input properties that both become `--{option}`",
+                capability.name, capability.version
+            ),
+            Self::UnknownPositional {
+                capability,
+                property,
+            } => write!(
+                f,
+                "capability {}.v{} has no input property `{property}` to take as a positional argument",
                 capability.name, capability.version
             ),
             Self::NotAnObject { capability } => write!(
@@ -248,8 +271,18 @@ fn description(schema: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn argument(property: &Property, required: bool, help: Option<String>) -> Arg {
-    let mut arg = Arg::new(property.name.clone()).long(property.option.clone());
+fn argument(
+    property: &Property,
+    required: bool,
+    help: Option<String>,
+    position: Option<usize>,
+) -> Arg {
+    let mut arg = Arg::new(property.name.clone());
+    arg = match position {
+        // A positional argument is named by its value, not a flag.
+        Some(index) => arg.index(index).value_name(property.option.to_uppercase()),
+        None => arg.long(property.option.clone()),
+    };
     if required {
         // `--input-json` supplies the whole input instead of the options.
         arg = arg.required_unless_present("input-json");
@@ -328,11 +361,30 @@ fn leaf(
                     &property,
                     required.contains(&property_name.as_str()),
                     description(property_schema),
+                    naming
+                        .and_then(|naming| {
+                            naming
+                                .positional
+                                .iter()
+                                .position(|name| name == property_name)
+                        })
+                        .map(|index| index + 1),
                 )
                 .conflicts_with("input-json"),
             );
             properties.push(property);
         }
+    }
+    if let Some(naming) = naming
+        && let Some(missing) = naming
+            .positional
+            .iter()
+            .find(|name| !properties.iter().any(|p| &p.name == *name))
+    {
+        return Err(DeriveError::UnknownPositional {
+            capability,
+            property: missing.clone(),
+        });
     }
     let operation = contract.kind == Kind::Operation;
     command = command
