@@ -7,6 +7,7 @@ use herald::runtime::{
     OperationEvent, OperationId, OperationRecord, OperationState, OperationStore, Reservation,
     Runtime, StoreBounds, StoreError,
 };
+use herald::service::Principal;
 use herald::{
     Authorizer, Cancellation, CapabilityId, Clock, Confirmer, Contract, DispatchError, Dispatcher,
     Handler, Kind, Observer, Outcome, PortFuture, Request, Support, cancellation,
@@ -353,7 +354,7 @@ async fn sqlite_gives_idempotent_replay_conflict_and_scoped_reads() {
         .await;
     assert_eq!(clash.result, Err(DispatchError::KeyConflict));
     assert_eq!(
-        rt.get("alice", &first.id)
+        rt.get(&Principal::new("alice").unwrap(), &first.id)
             .await
             .unwrap()
             .unwrap()
@@ -361,7 +362,12 @@ async fn sqlite_gives_idempotent_replay_conflict_and_scoped_reads() {
             .len(),
         2
     );
-    assert_eq!(rt.get("mallory", &first.id).await.unwrap(), None);
+    assert_eq!(
+        rt.get(&Principal::new("mallory").unwrap(), &first.id)
+            .await
+            .unwrap(),
+        None
+    );
 }
 
 #[tokio::test]
@@ -501,7 +507,11 @@ async fn a_sigkilled_process_leaves_an_operation_that_reads_as_unknown_and_is_ne
         1,
         "recovery found the operation the dead process left accepted"
     );
-    let view = rt.get("alice", &interrupted[0]).await.unwrap().unwrap();
+    let view = rt
+        .get(&Principal::new("alice").unwrap(), &interrupted[0])
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(view.state(), &OperationState::Interrupted);
     let retry = rt.submit(request(json!({})), "k".into(), live()).await;
     match retry.result {
