@@ -258,6 +258,51 @@ impl Cancellation {
         }
     }
 
+    /// A cancellation that fires when `receiver`'s sender sends `true`.
+    pub(crate) fn from_receiver(receiver: watch::Receiver<bool>) -> Self {
+        Self {
+            receiver,
+            holds: Vec::new(),
+            progress: None,
+        }
+    }
+
+    /// A cancellation that fires when either this one or `other` does, and keeps both's holds. The sources are watched by tasks that end when one of them asks or the returned cancellation is dropped, so combining never leaves one running.
+    #[cfg(feature = "runtime")]
+    pub fn or(mut self, mut other: Cancellation) -> Self {
+        let (sender, mut combined) = cancellation();
+        combined.holds = std::mem::take(&mut self.holds);
+        combined.holds.append(&mut other.holds);
+        combined.progress = self.progress.take().or_else(|| other.progress.take());
+        let sender = Arc::new(sender);
+        for mut source in [self, other] {
+            let sender = Arc::clone(&sender);
+            tokio::spawn(async move {
+                tokio::select! {
+                    true = source.requested() => {
+                        let _ = sender.send(true);
+                    }
+                    () = sender.closed() => {}
+                    else => {}
+                }
+            });
+        }
+        combined
+    }
+
+    /// Waits until cancellation is requested (`true`) or the sender is dropped without a request (`false`).
+    #[cfg(feature = "runtime")]
+    async fn requested(&mut self) -> bool {
+        loop {
+            if self.is_cancelled() {
+                return true;
+            }
+            if self.receiver.changed().await.is_err() {
+                return false;
+            }
+        }
+    }
+
     /// Returns whether cancellation has been requested.
     pub fn is_cancelled(&self) -> bool {
         *self.receiver.borrow()

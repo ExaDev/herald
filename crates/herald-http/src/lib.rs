@@ -5,6 +5,7 @@
 //! - `POST /v1/capabilities/{name}/{version}/start`: return once an operation is running.
 //! - `POST /v1/capabilities/{name}/{version}/subscribe`: stream a subscription as server-sent events. The body is the capability's input, with no envelope. Each `event` frame carries one event as JSON, each `error` frame a typed error the source reported, and the stream ends when the source does or the client goes away, which cancels the producer. A subscription is ephemeral: nothing is recorded, nothing is replayed and a client that reconnects subscribes again.
 //! - `GET  /v1/operations/{id}` and `/v1/operations/{id}/events?cursor=N`: follow an operation.
+//! - `POST /v1/operations/{id}/cancel`: ask the handler of a running operation you started to stop. It answers 202 with `{"state": "cancelling"}` when it asked, and 200 with `{"state": "not_running"}` when the operation is not running. Stopping is cooperative, so follow the operation for its outcome.
 //! - `GET  /v1/openapi.json`: the client contract, generated for the caller from the descriptors.
 //!
 //! A request body is `{"input": ..., "idempotency_key"?: ...}`. Whether to wait is chosen by the route (`call` or `start`), so a body that also carries a `detach` flag is refused with `bad_request`, where MCP, which has one tool for both, takes the flag. A query whose input schema does not declare `type: object` at its root is in the capability list and the document but is not offered as an MCP tool. A completed call answers 200 with a [`CallResult`](herald::service::CallResult); one whose operation reported an error outcome is still a 200 carrying `"failed": true`, and one whose outcome is unknown carries `"uncertain": true`, exactly as the MCP adapter reports them. A started operation answers 202 with its id, or 200 with `"state": "finished"` and the call's result when it had already finished. Both adapters build the body with [`Executed::body`](herald::service::Executed::body).
@@ -25,7 +26,7 @@ use herald::{
     CapabilityId, Kind,
     contract_schema::{call_result, shared_schemas, start_arms},
     exposure::Surface,
-    runtime::OperationId,
+    runtime::{Cancelled, OperationId},
     schema_refs::lift_schema,
     service::{
         Descriptor, Executed, MAX_KEY_BYTES, MAX_REQUEST_BYTES, Mode, Service, Shape, StartResult,
@@ -124,6 +125,7 @@ pub fn routes(service: Arc<Service>, boundary: &Boundary) -> Result<Router, Unbo
         .route("/capabilities/{name}/{version}/subscribe", post(subscribe))
         .route("/operations/{id}", get(operation))
         .route("/operations/{id}/events", get(events))
+        .route("/operations/{id}/cancel", post(cancel))
         .route("/openapi.json", get(openapi))
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
@@ -340,6 +342,26 @@ async fn events(
         .await
         .map(|events| json!({ "events": events }));
     respond(StatusCode::OK, result)
+}
+
+async fn cancel(
+    State(service): State<Arc<Service>>,
+    Authenticated(principal): Authenticated,
+    id: Result<Path<String>, PathRejection>,
+) -> Response {
+    let Path(id) = match id {
+        Ok(id) => id,
+        Err(rejection) => return bad_path(&rejection),
+    };
+    match service.cancel(&principal, SURFACE, &OperationId(id)).await {
+        Ok(Cancelled::Requested) => {
+            (StatusCode::ACCEPTED, Json(json!({"state": "cancelling"}))).into_response()
+        }
+        Ok(Cancelled::NotRunning) => {
+            (StatusCode::OK, Json(json!({"state": "not_running"}))).into_response()
+        }
+        Err(error) => error_response(error),
+    }
 }
 
 /// The security scheme the boundary advertises, carried to the document handler.
@@ -584,6 +606,18 @@ pub fn document(descriptors: &[Descriptor], security: &Value) -> Value {
             "summary": "Read an operation you started.",
             "parameters": [id],
             "responses": with_failures(json!({"200": json_response("The operation.", reference("OperationView"))}))
+        }}),
+    );
+    paths.insert(
+        format!("{API_PREFIX}/operations/{{id}}/cancel"),
+        json!({"post": {
+            "operationId": "cancel_operation",
+            "summary": "Ask a running operation you started to stop.",
+            "parameters": [id],
+            "responses": with_failures(json!({
+                "202": json_response("The handler was asked to stop.", json!({"type": "object", "required": ["state"], "properties": {"state": {"const": "cancelling"}}})),
+                "200": json_response("The operation is not running.", json!({"type": "object", "required": ["state"], "properties": {"state": {"const": "not_running"}}}))
+            }))
         }}),
     );
     paths.insert(

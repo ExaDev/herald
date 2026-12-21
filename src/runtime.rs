@@ -441,6 +441,16 @@ struct Attempt {
     admitted: Option<tokio::sync::oneshot::Receiver<()>>,
 }
 
+/// What [`Runtime::cancel`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Cancelled {
+    /// The operation is running and its handler has been asked to stop.
+    Requested,
+    /// The operation is not running, so there was nothing to stop.
+    NotRunning,
+}
+
 /// How [`Runtime::start`] returned.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Started {
@@ -466,8 +476,15 @@ pub struct Runtime {
     starts: Arc<[std::sync::atomic::AtomicU64; START_SHARDS]>,
 }
 
-/// The attempts running, by operation: how many, and for which caller.
-type Live = Arc<Mutex<std::collections::HashMap<OperationId, (usize, String)>>>;
+/// An operation that is running: how many attempts there are at it, which caller owns it, and the signal that asks its handler to stop.
+struct LiveOp {
+    attempts: usize,
+    owner: String,
+    cancel: tokio::sync::watch::Sender<bool>,
+}
+
+/// The attempts running, by operation.
+type Live = Arc<Mutex<std::collections::HashMap<OperationId, LiveOp>>>;
 
 /// How many operations a runtime runs at once, and for how long. Detached operations outlive the request that started them, so a network boundary's request limits do not bound them; this does. A request that would exceed the count is turned away with `Unavailable` before anything is stored or run. That is load shedding, not a denial, so the observer is not told. A request for a key that is already running is not a new operation and is never turned away, while a replay of a finished key needs a slot like any new attempt, so it can be turned away when the runtime is full. Reading an operation never needs one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -540,9 +557,9 @@ impl Drop for AttemptGuard {
             inner.abort();
         }
         let mut live = self.live.lock().expect("live lock is never poisoned");
-        if let Some((count, _)) = live.get_mut(&self.id) {
-            *count -= 1;
-            if *count == 0 {
+        if let Some(op) = live.get_mut(&self.id) {
+            op.attempts -= 1;
+            if op.attempts == 0 {
                 live.remove(&self.id);
             }
         }
@@ -661,25 +678,52 @@ impl Runtime {
     }
 
     /// Counts a new attempt of `id` for `scope`, or `None` when the limit is full. An attempt at an operation that is already running is not a new operation, so it never counts against the limit.
-    fn count_attempt(&self, id: &OperationId, scope: &str) -> Option<AttemptGuard> {
+    fn count_attempt(&self, id: &OperationId, scope: &str) -> Option<(AttemptGuard, Cancellation)> {
         let mut live = self.live.lock().expect("live lock is never poisoned");
         if !live.contains_key(id)
             && let Some(limit) = self.limit
         {
-            let held_by_caller = live.values().filter(|(_, owner)| owner == scope).count();
+            let held_by_caller = live.values().filter(|op| op.owner == scope).count();
             if live.len() >= limit.global || held_by_caller >= limit.per_caller {
                 return None;
             }
         }
-        live.entry(id.clone())
-            .or_insert_with(|| (0, scope.to_owned()))
-            .0 += 1;
+        let op = live.entry(id.clone()).or_insert_with(|| LiveOp {
+            attempts: 0,
+            owner: scope.to_owned(),
+            cancel: tokio::sync::watch::channel(false).0,
+        });
+        op.attempts += 1;
+        // What [`Runtime::cancel`] fires, for the handler this attempt runs.
+        let stop = Cancellation::from_receiver(op.cancel.subscribe());
         self.starts[start_shard(id)].fetch_add(1, Ordering::SeqCst);
-        Some(AttemptGuard {
-            id: id.clone(),
-            live: Arc::clone(&self.live),
-            inner: None,
-        })
+        Some((
+            AttemptGuard {
+                id: id.clone(),
+                live: Arc::clone(&self.live),
+                inner: None,
+            },
+            stop,
+        ))
+    }
+
+    /// Asks the handler of a running operation to stop, if `principal` created it and the product's authoriser still admits them for its capability; anything else is `None`, as for [`Runtime::get`]. Cancellation is cooperative, as it is for a call: the handler decides what stopping means, and the operation finishes with the outcome it reports, so a client follows it as it would any other. An operation that is not running, because it has finished or the runtime that ran it is gone, reports [`Cancelled::NotRunning`], and nothing is changed.
+    pub async fn cancel(
+        &self,
+        principal: &Principal,
+        id: &OperationId,
+    ) -> Result<Option<Cancelled>, StoreError> {
+        if self.get(principal, id).await?.is_none() {
+            return Ok(None);
+        }
+        let live = self.live.lock().expect("live lock is never poisoned");
+        Ok(Some(match live.get(id) {
+            Some(op) if op.owner == principal.identity() => {
+                op.cancel.send_replace(true);
+                Cancelled::Requested
+            }
+            _ => Cancelled::NotRunning,
+        }))
     }
 
     fn spawn_attempt(&self, request: Request, key: String, cancellation: Cancellation) -> Attempt {
@@ -711,7 +755,7 @@ impl Runtime {
         let max_run = self.limit.map(|limit| limit.max_run);
         let (admit_tx, admit_rx) = tokio::sync::oneshot::channel();
         let attempt_id = id.clone();
-        let Some(guard) = self.count_attempt(&id, &record.scope) else {
+        let Some((guard, stop)) = self.count_attempt(&id, &record.scope) else {
             // Turned away before anything is stored or run: the sender is dropped unused, so `start` finishes the attempt, and the task only reports why.
             drop(admit_tx);
             let task = tokio::spawn(async move {
@@ -728,6 +772,8 @@ impl Runtime {
                 admitted: Some(admit_rx),
             };
         };
+        // The handler stops when its caller asks, or when [`Runtime::cancel`] does.
+        let cancellation = cancellation.or(stop);
         // The outer task owns the lease and the attempt's bookkeeping, so everything below happens even if the caller drops its future: a panic in the handler is recorded, and the lease is released only after the record has been marked.
         let task = tokio::spawn(async move {
             // Moved in from outside, so the count is released even if shutdown stops this task before its first poll.
@@ -984,7 +1030,7 @@ impl RuntimeGate<'_> {
             .lock()
             .expect("live lock is never poisoned")
             .get(id)
-            .is_some_and(|(count, _)| *count > 1)
+            .is_some_and(|op| op.attempts > 1)
     }
 
     fn signal_admitted(&self) {
