@@ -1,4 +1,4 @@
-//! A subscription over the HTTP adapter (server-sent events) and the MCP adapter (progress notifications), against one service.
+//! Work that outlives a request, over the HTTP and MCP adapters: a subscription (server-sent events, progress notifications) and stopping a running operation by id.
 
 use axum::http::{HeaderMap, header};
 use herald::{
@@ -45,6 +45,24 @@ impl Clock for Policy {
 impl Observer for Policy {
     fn finished(&self, _: &Request, _: u64, _: &Result<Outcome, DispatchError>) {}
     fn subscription_opened(&self, _: &Request, _: u64, _: &Result<(), DispatchError>) {}
+}
+
+/// Waits until it is asked to stop, and answers with an error outcome that says so.
+struct UntilCancelled {
+    started: Arc<AtomicUsize>,
+}
+impl herald::Handler for UntilCancelled {
+    fn invoke<'a>(
+        &'a self,
+        _: &'a Request,
+        mut cancellation: Cancellation,
+    ) -> PortFuture<'a, Outcome> {
+        self.started.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move {
+            cancellation.cancelled().await;
+            Outcome::Error(json!({"stopped": true}))
+        })
+    }
 }
 
 /// `ticks` sends `count` events and ends. `forever` sends events until it is cancelled, and counts the cancellations it saw.
@@ -110,6 +128,7 @@ fn id(name: &str) -> CapabilityId {
 struct World {
     service: Arc<Service>,
     cancelled: Arc<AtomicUsize>,
+    started: Arc<AtomicUsize>,
     base: String,
     _server: tokio::task::JoinHandle<()>,
 }
@@ -146,6 +165,27 @@ async fn world() -> World {
         )
         .unwrap();
     }
+    let started = Arc::new(AtomicUsize::new(0));
+    d.register(
+        Contract {
+            id: id("wait"),
+            kind: Kind::Operation,
+            input_schema: json!({"type":"object"}),
+            output_schema: json!({"type":"object"}),
+            error_schema: json!({"type":"object"}),
+            event_schema: json!(true),
+            required_capabilities: vec![],
+            confirmation_required: false,
+            support: Support::Supported,
+            metadata: herald::Metadata::default(),
+            resource: None,
+            secrets: herald::Secrets::default(),
+        },
+        Arc::new(UntilCancelled {
+            started: started.clone(),
+        }),
+    )
+    .unwrap();
     let d = Arc::new(d);
     let (runtime, _) = Runtime::open_limited(
         d,
@@ -157,7 +197,7 @@ async fn world() -> World {
     )
     .await
     .unwrap();
-    let exposure = ["ticks", "forever"]
+    let exposure = ["ticks", "forever", "wait"]
         .into_iter()
         .fold(Exposure::none(), |e, n| {
             e.allow(Surface::Api, id(n)).allow(Surface::Mcp, id(n))
@@ -188,6 +228,7 @@ async fn world() -> World {
     World {
         service,
         cancelled,
+        started,
         base: format!("http://127.0.0.1:{port}/v1"),
         _server: server,
     }
@@ -378,4 +419,116 @@ async fn mcp_sends_each_event_as_a_progress_notification_and_returns_the_count()
         received.iter().map(|p| p.progress).collect::<Vec<_>>(),
         [1.0, 2.0, 3.0]
     );
+}
+
+async fn start_wait(w: &World, token: &str) -> String {
+    let started: Value = Client::new()
+        .post(format!("{}/capabilities/wait/1/start", w.base))
+        .header("authorization", format!("Bearer {token}"))
+        .json(&json!({"input": {}, "idempotency_key": "k"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(started["state"], "running", "{started}");
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while w.started.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the handler started");
+    started["operation"].as_str().unwrap().to_owned()
+}
+
+async fn finished(w: &World, operation: &str) -> Value {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let view: Value = Client::new()
+                .get(format!("{}/operations/{operation}", w.base))
+                .header("authorization", "Bearer alice-token")
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            if view["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["state"].get("Completed").is_some())
+            {
+                return view;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the operation finished")
+}
+
+#[tokio::test]
+async fn http_stops_a_running_operation_by_id_for_its_owner_alone() {
+    let w = world().await;
+    let operation = start_wait(&w, "alice-token").await;
+    let cancel = |token: &'static str, operation: String| {
+        let url = format!("{}/operations/{operation}/cancel", w.base);
+        async move {
+            Client::new()
+                .post(url)
+                .header("authorization", format!("Bearer {token}"))
+                .send()
+                .await
+                .unwrap()
+        }
+    };
+    // Another caller, and an operation that does not exist, are the same answer.
+    let other = cancel("bob-token", operation.clone()).await;
+    let missing = cancel("alice-token", "nothing".to_owned()).await;
+    assert_eq!(other.status(), 404);
+    assert_eq!(missing.status(), 404);
+    assert_eq!(other.text().await.unwrap(), missing.text().await.unwrap());
+
+    let stopping = cancel("alice-token", operation.clone()).await;
+    assert_eq!(stopping.status(), 202);
+    assert_eq!(
+        stopping.json::<Value>().await.unwrap(),
+        json!({"state": "cancelling"})
+    );
+    let view = finished(&w, &operation).await;
+    assert!(view.to_string().contains("stopped"));
+    let again = cancel("alice-token", operation).await;
+    assert_eq!(again.status(), 200);
+    assert_eq!(
+        again.json::<Value>().await.unwrap(),
+        json!({"state": "not_running"})
+    );
+}
+
+#[tokio::test]
+async fn mcp_stops_a_running_operation_by_id() {
+    let w = world().await;
+    let operation = start_wait(&w, "alice-token").await;
+    let client = mcp_client(&w, "alice", Collector::default()).await;
+    assert!(
+        client
+            .list_all_tools()
+            .await
+            .unwrap()
+            .iter()
+            .any(|t| t.name == "herald.cancel")
+    );
+    let mut arguments = serde_json::Map::new();
+    arguments.insert("id".into(), json!(operation));
+    let mut call = CallToolRequestParams::new("herald.cancel");
+    call.arguments = Some(arguments);
+    let result = client.call_tool(call).await.unwrap();
+    assert_eq!(
+        result.structured_content,
+        Some(json!({"state": "cancelling"}))
+    );
+    finished(&w, &operation).await;
 }
