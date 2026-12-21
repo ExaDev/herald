@@ -259,6 +259,7 @@ impl Cancellation {
     }
 
     /// A cancellation that fires when `receiver`'s sender sends `true`.
+    #[cfg(feature = "runtime")]
     pub(crate) fn from_receiver(receiver: watch::Receiver<bool>) -> Self {
         Self {
             receiver,
