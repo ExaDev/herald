@@ -23,7 +23,11 @@ const RESERVED: [&str; 4] = ["json", "yes", "key", "input-json"];
 #[derive(Clone, Debug, Default)]
 pub struct Overrides {
     names: BTreeMap<CapabilityId, Naming>,
+    renderers: BTreeMap<CapabilityId, Renderer>,
 }
+
+/// How a capability's successful result reads on a terminal, from its JSON.
+pub type Renderer = fn(&Value) -> String;
 
 /// A command's path and the aliases of its last word.
 #[derive(Clone, Debug)]
@@ -56,6 +60,12 @@ impl Overrides {
     /// Names the command for `capability`.
     pub fn name(mut self, capability: CapabilityId, naming: Naming) -> Self {
         self.names.insert(capability, naming);
+        self
+    }
+
+    /// Shows the successful result of `capability` as `renderer` writes it, instead of as `key: value` lines. `--json` still prints the JSON, so a script never depends on the wording.
+    pub fn human(mut self, capability: CapabilityId, renderer: Renderer) -> Self {
+        self.renderers.insert(capability, renderer);
         self
     }
 }
@@ -148,6 +158,7 @@ struct Route {
 pub struct Derived {
     commands: Vec<Command>,
     routes: BTreeMap<Vec<String>, Route>,
+    renderers: BTreeMap<CapabilityId, Renderer>,
 }
 
 /// A capability call read from the command line.
@@ -406,6 +417,7 @@ pub fn derive<'a>(
     Ok(Derived {
         commands: group(leaves),
         routes,
+        renderers: overrides.renderers.clone(),
     })
 }
 
@@ -445,6 +457,26 @@ fn group(leaves: Vec<(Vec<String>, Command)>) -> Vec<Command> {
 }
 
 impl Derived {
+    /// What `invocation` prints and how it exits, given its `result`: [`render`], except that a success of a capability the product gave a renderer to reads as that renderer writes it, unless `--json` was given.
+    pub fn render(
+        &self,
+        invocation: &Invocation,
+        result: &Result<Outcome, DispatchError>,
+    ) -> Rendered {
+        if let (false, Ok(Outcome::Success(value)), Some(renderer)) = (
+            invocation.json,
+            result,
+            self.renderers.get(&invocation.capability),
+        ) {
+            return Rendered {
+                stdout: format!("{}\n", renderer(value)),
+                stderr: String::new(),
+                code: 0,
+            };
+        }
+        render(result, invocation.json)
+    }
+
     /// The commands to mount in the product's own clap command, each a top-level word.
     pub fn commands(&self) -> &[Command] {
         &self.commands

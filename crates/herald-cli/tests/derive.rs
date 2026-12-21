@@ -388,3 +388,28 @@ async fn an_invocation_runs_through_the_dispatcher_and_renders_each_outcome() {
     .await;
     assert_eq!(confirmed.code, 0);
 }
+
+#[tokio::test]
+async fn a_product_renderer_shapes_a_success_and_json_is_left_alone() {
+    let r = registry(true);
+    let overrides =
+        Overrides::new().human(id("pin.list"), |value| format!("{} pins", value["pins"]));
+    let (app, derived) = app(&r, &overrides);
+    for (args, expected) in [
+        (vec!["pin", "list"], "2 pins\n"),
+        (vec!["pin", "list", "--json"], "{\n  \"pins\": 2\n}\n"),
+    ] {
+        let call = parse(&app, &derived, &args);
+        let result = invoke(&r.dispatcher, &call, "operator", cancellation().1).await;
+        let rendered = derived.render(&call, &result);
+        assert_eq!(
+            (rendered.code, rendered.stdout.as_str()),
+            (0, expected),
+            "{args:?}"
+        );
+    }
+    // A failure is not the renderer's: it is shown as it always is.
+    let call = parse(&app, &derived, &["fails"]);
+    let result = invoke(&r.dispatcher, &call, "operator", cancellation().1).await;
+    assert_eq!(derived.render(&call, &result).code, 1);
+}
