@@ -14,6 +14,8 @@ pub mod contract_schema;
 pub mod digest;
 pub mod exposure;
 #[cfg(feature = "runtime")]
+pub mod frames;
+#[cfg(feature = "runtime")]
 pub mod runtime;
 pub mod schema_refs;
 #[cfg(feature = "runtime")]
