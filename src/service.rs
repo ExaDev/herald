@@ -54,6 +54,14 @@ impl std::error::Error for UnboundedRuntime {}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EmptyIdentity;
 
+impl std::fmt::Display for EmptyIdentity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("an identity cannot be empty")
+    }
+}
+
+impl std::error::Error for EmptyIdentity {}
+
 impl Principal {
     /// An empty identity would put every such caller in one idempotency scope, so it is refused.
     pub fn new(identity: impl Into<String>) -> Result<Self, EmptyIdentity> {

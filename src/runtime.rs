@@ -113,6 +113,14 @@ pub struct StoreBounds {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoreBoundsError(pub &'static str);
 
+impl std::fmt::Display for StoreBoundsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for StoreBoundsError {}
+
 impl StoreBounds {
     /// A caller may hold at most `per_caller_records` records. A record that has finished (any state but `Accepted`) may be dropped once more than `retention` has passed since it finished, in the units of the injected [`Clock::now`]. A record still `Accepted` is never dropped.
     pub fn new(per_caller_records: usize, retention: u64) -> Result<Self, StoreBoundsError> {
@@ -144,6 +152,14 @@ impl StoreBounds {
 /// A storage failure.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoreError(pub String);
+
+impl std::fmt::Display for StoreError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for StoreError {}
 
 /// Product-supplied durable storage. Each method must be atomic with respect to the others.
 ///
@@ -416,6 +432,14 @@ pub struct SubmitEnvelope {
 /// A failure of the transport itself, as opposed to a dispatch outcome.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TransportError(pub String);
+
+impl std::fmt::Display for TransportError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for TransportError {}
 
 /// A product-supplied way to reach a runtime that is not in the caller's process. Both directions use serialisable envelopes, so any wire can carry them. An error means the outcome is unknown to the caller: it must retry with the same key, never with a new one.
 pub trait Transport: Send + Sync {

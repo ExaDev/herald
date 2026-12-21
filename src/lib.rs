@@ -345,6 +345,14 @@ pub enum Decision {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AuditError(pub String);
 
+impl std::fmt::Display for AuditError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the audit record could not be written: {}", self.0)
+    }
+}
+
+impl std::error::Error for AuditError {}
+
 /// Product-owned write-ahead record of decisions. It runs before a handler can have any effect, so a request is on record before its effect exists. If it fails, nothing runs: the request fails with [`DispatchError::Audit`] and, for an operation, no record of it is made, so a retry is safe. [`Observer`] only reports after the fact and cannot do this.
 pub trait Auditor: Send + Sync {
     /// Called once for a refusal (as soon as the authoriser refuses) and once for an admission (after authorisation, support, confirmation and input validation, and before an operation's key is reserved or the handler starts). An idempotent replay is audited like any other delivery, since it too was authorised afresh.

@@ -100,6 +100,15 @@ impl WireError {
     }
 }
 
+/// The message a network client is given for the error, so a product that prints one says what the adapters say.
+impl std::fmt::Display for DispatchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&WireError::from(self).message)
+    }
+}
+
+impl std::error::Error for DispatchError {}
+
 impl From<&DispatchError> for WireError {
     fn from(error: &DispatchError) -> Self {
         use DispatchError as D;
