@@ -72,6 +72,37 @@ pub struct Contract {
     pub metadata: Metadata,
 }
 
+/// Product data an authenticator attaches to a request, such as a verified token chain. It is opaque to Herald and is never read from the wire: a deserialised [`Request`] has none, and nothing a caller sends can set it. A product's ports read it back with [`Context::get`].
+#[derive(Clone)]
+pub struct Context(Arc<dyn std::any::Any + Send + Sync>);
+
+impl Context {
+    /// Wraps product data. Construct one only from what the product itself verified.
+    pub fn new<T: std::any::Any + Send + Sync>(value: T) -> Self {
+        Self(Arc::new(value))
+    }
+
+    /// The data, if it is a `T`.
+    pub fn get<T: std::any::Any>(&self) -> Option<&T> {
+        self.0.downcast_ref::<T>()
+    }
+}
+
+impl std::fmt::Debug for Context {
+    // The data is the product's and may hold a credential, so it is never printed.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Context(..)")
+    }
+}
+
+impl PartialEq for Context {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for Context {}
+
 /// A request carries an identity reference from a trusted transport boundary. The product authoriser must verify its provenance; caller-controlled identity and confirmation fields are not proof of authentication or consent.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Request {
@@ -80,6 +111,10 @@ pub struct Request {
     pub input: Value,
     /// Whether the transport claims the caller consented. The service never sets it from the wire (it is always false there), so a product's [`Confirmer`] is the only authority on consent. The confirmer runs before an idempotent replay is served, so replaying a completed operation that requires confirmation asks the confirmer again and must be answerable more than once.
     pub confirmed: bool,
+    /// What the authenticator attached for the product's ports, or `None` for a request that came from a caller with nothing to attach. It is neither read from nor written to the wire.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub context: Option<Context>,
 }
 
 /// A product error, including an explicitly unknown mutation outcome.

@@ -8,7 +8,7 @@
 
 use crate::{
     Admission, Cancellation, CapabilityId, Clock, DispatchError, Dispatcher, Gate, Outcome,
-    PortFuture, Request,
+    PortFuture, Request, service::Principal,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -375,16 +375,16 @@ pub struct TransportError(pub String);
 
 /// A product-supplied way to reach a runtime that is not in the caller's process. Both directions use serialisable envelopes, so any wire can carry them. An error means the outcome is unknown to the caller: it must retry with the same key, never with a new one.
 pub trait Transport: Send + Sync {
-    /// `identity` is the caller the transport authenticated. The envelope's own identity is a claim and is overwritten.
+    /// `principal` is the caller the transport authenticated. The envelope's own identity is a claim and is overwritten.
     fn submit<'a>(
         &'a self,
-        identity: String,
+        principal: Principal,
         envelope: SubmitEnvelope,
     ) -> PortFuture<'a, Result<Submission, TransportError>>;
-    /// `identity` is the caller the transport authenticated; a runtime only returns that caller's operations.
+    /// `principal` is the caller the transport authenticated; a runtime only returns that caller's operations.
     fn events_after<'a>(
         &'a self,
-        identity: String,
+        principal: Principal,
         id: OperationId,
         cursor: u64,
     ) -> PortFuture<'a, Result<Vec<OperationEvent>, TransportError>>;
@@ -796,26 +796,28 @@ impl Runtime {
         }
     }
 
-    /// Serves a [`SubmitEnvelope`] received over a [`Transport`] from the authenticated `identity`. The identity inside the envelope is a caller claim and is replaced, so a remote client cannot submit as, or collide with, another caller.
+    /// Serves a [`SubmitEnvelope`] received over a [`Transport`] from the authenticated `principal`. The identity and context inside the envelope are caller claims and are replaced, so a remote client cannot submit as, or collide with, another caller.
     pub async fn handle(
         &self,
-        identity: &str,
+        principal: &Principal,
         envelope: SubmitEnvelope,
         cancellation: Cancellation,
     ) -> Submission {
         let mut request = envelope.request;
-        request.identity = identity.to_owned();
+        request.identity = principal.identity().to_owned();
+        request.context = principal.context().cloned();
         // Consent is the product's confirmer's to give. A claim that arrived in the envelope is not.
         request.confirmed = false;
         self.submit(request, envelope.key, cancellation).await
     }
 
-    /// The operation, only if `identity` created it and the product's authoriser still admits that identity for the operation's capability. Anything else reads as absent, so neither another caller's outcome nor its existence leaks.
+    /// The operation, only if `principal` created it and the product's authoriser still admits that principal for the operation's capability. Anything else reads as absent, so neither another caller's outcome nor its existence leaks.
     pub async fn get(
         &self,
-        identity: &str,
+        principal: &Principal,
         id: &OperationId,
     ) -> Result<Option<OperationView>, StoreError> {
+        let identity = principal.identity();
         // An attempt writes its outcome before it stops counting, so a record read after finding none running is final, provided no attempt began in between: one that did could have reserved the record after the check, and a record read as `Accepted` then is not stuck. So the read is repeated until no attempt started during it.
         let mut attempts = 0;
         let (running, mut record) = loop {
@@ -858,6 +860,7 @@ impl Runtime {
             identity: identity.to_owned(),
             input: record.input.clone(),
             confirmed: false,
+            context: principal.context().cloned(),
         };
         Ok(self
             .dispatcher
@@ -873,12 +876,12 @@ impl Runtime {
     /// Events from `cursor` onward, where the cursor is the number of events the client has already seen. A client reconnects with the cursor it last held and misses nothing; each client reads at its own pace.
     pub async fn events_after(
         &self,
-        identity: &str,
+        principal: &Principal,
         id: &OperationId,
         cursor: u64,
     ) -> Result<Vec<OperationEvent>, StoreError> {
         let record = self
-            .get(identity, id)
+            .get(principal, id)
             .await?
             .ok_or_else(|| StoreError("operation not found".into()))?;
         Ok(record

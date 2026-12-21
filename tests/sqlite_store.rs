@@ -319,6 +319,7 @@ fn request(input: Value) -> Request {
         identity: "alice".into(),
         input,
         confirmed: false,
+        context: None,
     }
 }
 fn live() -> Cancellation {

@@ -85,6 +85,7 @@ async fn subscription_events_are_validated() {
         identity: "test".into(),
         input: json!(null),
         confirmed: false,
+        context: None,
     };
     let mut subscription = dispatcher.subscribe(request, signal).await.unwrap();
     assert_eq!(subscription.recv().await, Some(Ok(json!(1))));
@@ -167,6 +168,7 @@ async fn discovery_preserves_support_and_denies_unavailable_operations() {
             identity: "test".into(),
             input: json!(null),
             confirmed: false,
+            context: None,
         };
         assert_eq!(dispatcher.dispatch(request, signal).await, expected);
     }

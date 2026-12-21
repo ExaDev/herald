@@ -92,6 +92,7 @@ fn request(name: &str, identity: &str, input: Value) -> Request {
         identity: identity.into(),
         input,
         confirmed: false,
+        context: None,
     }
 }
 
