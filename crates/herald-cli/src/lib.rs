@@ -11,7 +11,6 @@ use herald::{
     Cancellation, CapabilityId, Contract, DispatchError, Dispatcher, Kind, Outcome, Request,
     Resource,
     exposure::{Exposure, Surface},
-    wire::WireError,
 };
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -598,15 +597,12 @@ pub fn render(result: &Result<Outcome, DispatchError>, json: bool) -> Rendered {
             ),
             code: 2,
         },
-        Err(error) => {
-            // The same typed error, and the same wording, that the network adapters give.
-            let wire = WireError::from(error);
-            Rendered {
-                stdout: String::new(),
-                stderr: format!("{}\n", wire.message),
-                code: 1,
-            }
-        }
+        // The wording is the network adapters', since a dispatch error displays as their message.
+        Err(error) => Rendered {
+            stdout: String::new(),
+            stderr: format!("{error}\n"),
+            code: 1,
+        },
     }
 }
 

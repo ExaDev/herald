@@ -2333,3 +2333,21 @@ async fn the_authenticators_context_reaches_the_authoriser_and_the_wire_cannot_s
         "the authoriser did see a request with no context"
     );
 }
+
+#[test]
+fn herald_errors_are_std_errors_with_the_message_a_client_gets() {
+    use herald::DispatchError;
+    fn is_error<E: std::error::Error + Send + Sync + 'static>(_: &E) {}
+    let denied = DispatchError::Denied;
+    is_error(&denied);
+    is_error(&herald::service::EmptyIdentity);
+    is_error(&herald::runtime::StoreError("x".into()));
+    // What a person reading the error is told is what an adapter's client is told.
+    assert_eq!(denied.to_string(), WireError::from(&denied).message);
+    assert_eq!(
+        herald::service::EmptyIdentity.to_string(),
+        "an identity cannot be empty"
+    );
+    let boxed: Box<dyn std::error::Error + Send + Sync> = Box::new(denied);
+    assert_eq!(boxed.to_string(), "not authorised");
+}
