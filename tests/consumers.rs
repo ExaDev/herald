@@ -77,6 +77,7 @@ fn contract(
         metadata: herald::Metadata::default(),
         resource: None,
         secrets: herald::Secrets::default(),
+        content: None,
     }
 }
 fn request(name: &str, version: u32, input: Value) -> Request {

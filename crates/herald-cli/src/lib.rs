@@ -387,7 +387,9 @@ pub fn derive<'a>(
     let mut routes: BTreeMap<Vec<String>, Route> = BTreeMap::new();
     let mut leaves: Vec<(Vec<String>, Command)> = Vec::new();
     for contract in contracts {
-        if !exposure.exposes(Surface::Cli, &contract.id) || contract.kind == Kind::Subscription {
+        if !exposure.exposes(Surface::Cli, &contract.id)
+            || matches!(contract.kind, Kind::Subscription | Kind::Content)
+        {
             continue;
         }
         let naming = overrides.names.get(&contract.id);

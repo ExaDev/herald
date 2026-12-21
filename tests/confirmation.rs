@@ -156,6 +156,7 @@ async fn service() -> (Service, Arc<Product>) {
                 metadata: herald::Metadata::default(),
                 resource: None,
                 secrets: Secrets::default(),
+                content: None,
             },
             p.clone(),
         )

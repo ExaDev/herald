@@ -397,6 +397,7 @@ fn every_error_code_has_one_stable_http_status() {
             ForbiddenOrigin => S::FORBIDDEN,
             Unavailable => S::SERVICE_UNAVAILABLE,
             TimedOut => S::GATEWAY_TIMEOUT,
+            PreconditionFailed => S::PRECONDITION_FAILED,
         }
     }
     for &code in ErrorCode::ALL {

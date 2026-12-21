@@ -485,6 +485,7 @@ pub fn status_for(code: ErrorCode) -> StatusCode {
         BadRequest => StatusCode::BAD_REQUEST,
         MethodNotAllowed => StatusCode::METHOD_NOT_ALLOWED,
         TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+        PreconditionFailed => StatusCode::PRECONDITION_FAILED,
         UnsupportedMedia => StatusCode::UNSUPPORTED_MEDIA_TYPE,
         OutcomeLost => StatusCode::GATEWAY_TIMEOUT,
         ContractViolation | SourceFailed => StatusCode::BAD_GATEWAY,

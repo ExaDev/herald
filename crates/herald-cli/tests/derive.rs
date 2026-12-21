@@ -63,6 +63,7 @@ fn contract(name: &str, kind: Kind, input: Value) -> Contract {
         metadata: herald::Metadata::default(),
         resource: None,
         secrets: herald::Secrets::default(),
+        content: None,
     }
 }
 

@@ -149,6 +149,7 @@ fn contract(name: &str, kind: Kind) -> Contract {
         metadata: herald::Metadata::default(),
         resource: None,
         secrets: herald::Secrets::default(),
+        content: None,
     }
 }
 
@@ -1269,6 +1270,7 @@ fn the_document_carries_what_the_product_says_about_a_capability() {
         output_schema: json!({"type": "object"}),
         error_schema: json!({"type": "object"}),
         event_schema: None,
+        content: None,
         confirmation_required: true,
         support: Support::Supported,
         metadata: Metadata {
@@ -1301,6 +1303,7 @@ fn the_document_keeps_schema_references_resolvable_and_advertises_the_boundary_s
         output_schema: json!({"type": "object"}),
         error_schema: json!({"type": "object"}),
         event_schema: None,
+        content: None,
         confirmation_required: false,
         support: Support::Supported,
         metadata: herald::Metadata::default(),
@@ -1345,6 +1348,7 @@ fn components_do_not_collide_when_names_differ_only_in_punctuation() {
         output_schema: json!({"type": "object"}),
         error_schema: json!({"type": "object"}),
         event_schema: None,
+        content: None,
         confirmation_required: false,
         support: Support::Supported,
         metadata: herald::Metadata::default(),
@@ -1915,6 +1919,7 @@ fn operation_ids_are_identifiers_even_when_names_fold_together() {
         output_schema: json!({"type": "object"}),
         error_schema: json!({"type": "object"}),
         event_schema: None,
+        content: None,
         confirmation_required: false,
         support: Support::Supported,
         metadata: herald::Metadata::default(),

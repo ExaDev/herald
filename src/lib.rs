@@ -9,6 +9,7 @@ use std::{collections::BTreeMap, future::Future, pin::Pin, sync::Arc};
 use tokio::sync::{mpsc, watch};
 
 pub mod confirmation;
+pub mod content;
 #[cfg(feature = "runtime")]
 pub mod contract_schema;
 pub mod digest;
@@ -39,6 +40,8 @@ pub enum Kind {
     Operation,
     Query,
     Subscription,
+    /// Bytes behind a name, served and received as a stream beside the capability's metadata input. See [`content`].
+    Content,
 }
 
 /// A stable capability identifier and its schema version.
@@ -114,6 +117,9 @@ pub struct Contract {
     /// Fields a durable runtime must not store.
     #[serde(default)]
     pub secrets: Secrets,
+    /// What a [`Kind::Content`] capability does. Required for that kind and refused for any other.
+    #[serde(default)]
+    pub content: Option<content::ContentSpec>,
 }
 
 /// Product data an authenticator attaches to a request, such as a verified token chain. It is opaque to Herald and is never read from the wire: a deserialised [`Request`] has none, and nothing a caller sends can set it. A product's ports read it back with [`Context::get`].
@@ -574,6 +580,7 @@ struct Entry {
     contract: Contract,
     handler: Option<Arc<dyn Handler>>,
     subscription: Option<Arc<dyn SubscriptionHandler>>,
+    content: Option<Arc<dyn content::ContentHandler>>,
     input: jsonschema::Validator,
     output: jsonschema::Validator,
     error: Arc<jsonschema::Validator>,
@@ -621,10 +628,22 @@ impl Dispatcher {
         contract: Contract,
         handler: Arc<dyn Handler>,
     ) -> Result<(), DispatchError> {
-        if contract.kind == Kind::Subscription {
+        if matches!(contract.kind, Kind::Subscription | Kind::Content) {
             return Err(DispatchError::WrongCapabilityKind);
         }
-        self.register_inner(contract, Some(handler), None)
+        self.register_inner(contract, Some(handler), None, None)
+    }
+
+    /// Registers a product's handler for a content capability. The contract must be of kind [`Kind::Content`] and name its verb in [`Contract::content`].
+    pub fn register_content(
+        &mut self,
+        contract: Contract,
+        handler: Arc<dyn content::ContentHandler>,
+    ) -> Result<(), DispatchError> {
+        if contract.kind != Kind::Content || contract.content.is_none() {
+            return Err(DispatchError::WrongCapabilityKind);
+        }
+        self.register_inner(contract, None, None, Some(handler))
     }
 
     /// Registers a product-owned subscription source.
@@ -636,7 +655,7 @@ impl Dispatcher {
         if contract.kind != Kind::Subscription {
             return Err(DispatchError::WrongCapabilityKind);
         }
-        self.register_inner(contract, None, Some(handler))
+        self.register_inner(contract, None, Some(handler), None)
     }
 
     fn register_inner(
@@ -644,8 +663,12 @@ impl Dispatcher {
         contract: Contract,
         handler: Option<Arc<dyn Handler>>,
         subscription: Option<Arc<dyn SubscriptionHandler>>,
+        content: Option<Arc<dyn content::ContentHandler>>,
     ) -> Result<(), DispatchError> {
         validate_name(&contract.id.name)?;
+        if contract.content.is_some() && contract.kind != Kind::Content {
+            return Err(DispatchError::WrongCapabilityKind);
+        }
         if let Some(pointer) = &contract.resource
             && !(pointer.is_empty() || pointer.starts_with('/'))
         {
@@ -683,6 +706,7 @@ impl Dispatcher {
                 contract,
                 handler,
                 subscription,
+                content,
                 input,
                 output,
                 error: Arc::new(error),
@@ -803,37 +827,12 @@ impl Dispatcher {
         cancellation: Cancellation,
         in_flight: &mut SubscriptionInFlight<'_>,
     ) -> Result<Subscription, DispatchError> {
-        let entry = self
-            .entries
-            .get(&request.capability)
-            .ok_or(DispatchError::NotFound)?;
-        let request = &*resolved(request, &entry.contract);
-        if !self.authorizer.authorize(request, &entry.contract).await {
-            self.audit(request, &entry.contract, Decision::Denied)
-                .await?;
-            return Err(DispatchError::Denied);
-        }
+        let (entry, request) = self.admit(request, &cancellation).await?;
+        let request = &*request;
         let handler = entry
             .subscription
             .as_ref()
             .ok_or(DispatchError::WrongCapabilityKind)?;
-        match entry.contract.support {
-            Support::Supported => {}
-            Support::Unsupported => return Err(DispatchError::Unsupported),
-            Support::Unknown => return Err(DispatchError::SupportUnknown),
-        }
-        if entry.contract.confirmation_required
-            && !self.confirmer.confirm(request, &entry.contract).await
-        {
-            return Err(self.confirmation_refusal(request, &entry.contract).await);
-        }
-        entry
-            .input
-            .validate(&request.input)
-            .map_err(|e| DispatchError::InvalidInput(e.to_string()))?;
-        if cancellation.is_cancelled() {
-            return Err(DispatchError::CancelledBeforeDispatch);
-        }
         self.audit(request, &entry.contract, Decision::Allowed)
             .await?;
         in_flight.started = true;
@@ -897,20 +896,19 @@ impl Dispatcher {
         result
     }
 
-    async fn dispatch_inner(
-        &self,
-        request: &Request,
-        cancellation: Cancellation,
-        in_flight: &mut InFlight<'_>,
-        gate: &dyn Gate,
-    ) -> Result<Outcome, DispatchError> {
+    /// The checks every capability passes before its handler is reached: the product's authoriser (a refusal is audited), support, confirmation, the input against its schema, and that the caller has not already gone. The caller then audits the allowed decision and runs its handler.
+    async fn admit<'a>(
+        &'a self,
+        request: &'a Request,
+        cancellation: &Cancellation,
+    ) -> Result<(&'a Entry, std::borrow::Cow<'a, Request>), DispatchError> {
         let entry = self
             .entries
             .get(&request.capability)
             .ok_or(DispatchError::NotFound)?;
-        let request = &*resolved(request, &entry.contract);
-        if !self.authorizer.authorize(request, &entry.contract).await {
-            self.audit(request, &entry.contract, Decision::Denied)
+        let request = resolved(request, &entry.contract);
+        if !self.authorizer.authorize(&request, &entry.contract).await {
+            self.audit(&request, &entry.contract, Decision::Denied)
                 .await?;
             return Err(DispatchError::Denied);
         }
@@ -920,9 +918,9 @@ impl Dispatcher {
             Support::Unknown => return Err(DispatchError::SupportUnknown),
         }
         if entry.contract.confirmation_required
-            && !self.confirmer.confirm(request, &entry.contract).await
+            && !self.confirmer.confirm(&request, &entry.contract).await
         {
-            return Err(self.confirmation_refusal(request, &entry.contract).await);
+            return Err(self.confirmation_refusal(&request, &entry.contract).await);
         }
         entry
             .input
@@ -931,6 +929,133 @@ impl Dispatcher {
         if cancellation.is_cancelled() {
             return Err(DispatchError::CancelledBeforeDispatch);
         }
+        Ok((entry, request))
+    }
+
+    /// Admits a request for the content capability it names, if that capability has the verb `expected`, and records the allowed decision. A request that names anything else is `WrongCapabilityKind`.
+    async fn admit_content<'a>(
+        &'a self,
+        request: &'a Request,
+        cancellation: &Cancellation,
+        expected: content::ContentVerb,
+    ) -> Result<
+        (
+            &'a Arc<dyn content::ContentHandler>,
+            std::borrow::Cow<'a, Request>,
+        ),
+        DispatchError,
+    > {
+        let (entry, request) = self.admit(request, cancellation).await?;
+        let handler = entry
+            .content
+            .as_ref()
+            .ok_or(DispatchError::WrongCapabilityKind)?;
+        if entry.contract.content.as_ref().map(|spec| spec.verb) != Some(expected) {
+            return Err(DispatchError::WrongCapabilityKind);
+        }
+        self.audit(&request, &entry.contract, Decision::Allowed)
+            .await?;
+        Ok((handler, request))
+    }
+
+    fn report(&self, request: &Request, outcome: &Result<(), DispatchError>) {
+        let reported = outcome
+            .clone()
+            .map(|()| Outcome::Success(serde_json::Value::Null));
+        self.observer.finished(request, self.clock.now(), &reported);
+    }
+
+    /// Admits and serves a read. The bytes come back as a stream the caller must drain or drop; dropping it, or cancelling, tells the handler to stop.
+    pub async fn read_content(
+        &self,
+        request: Request,
+        precondition: content::Precondition,
+        cancellation: Cancellation,
+    ) -> Result<content::Download, content::ContentError> {
+        let admitted = self
+            .admit_content(&request, &cancellation, content::ContentVerb::Read)
+            .await;
+        let (handler, resolved) = match admitted {
+            Ok(admitted) => admitted,
+            Err(error) => {
+                self.report(&request, &Err(error.clone()));
+                return Err(error.into());
+            }
+        };
+        self.report(&request, &Ok(()));
+        Ok(handler.read(&resolved, precondition, cancellation).await?)
+    }
+
+    /// Admits and serves a write of `upload`. The write's body is the caller's to produce through the upload's channel; the result says what is now stored.
+    pub async fn write_content(
+        &self,
+        request: Request,
+        precondition: content::Precondition,
+        upload: content::Upload,
+        cancellation: Cancellation,
+    ) -> Result<content::ContentMeta, content::ContentError> {
+        let admitted = self
+            .admit_content(&request, &cancellation, content::ContentVerb::Write)
+            .await;
+        let (handler, resolved) = match admitted {
+            Ok(admitted) => admitted,
+            Err(error) => {
+                self.report(&request, &Err(error.clone()));
+                return Err(error.into());
+            }
+        };
+        if let Some(spec) = self
+            .entries
+            .get(&request.capability)
+            .and_then(|entry| entry.contract.content.as_ref())
+            && !spec.media_types.is_empty()
+            && !spec.media_types.contains(&upload.media_type)
+        {
+            let error = DispatchError::InvalidInput(format!(
+                "the media type {} is not accepted",
+                upload.media_type
+            ));
+            self.report(&request, &Err(error.clone()));
+            return Err(error.into());
+        }
+        self.report(&request, &Ok(()));
+        Ok(handler
+            .write(&resolved, precondition, upload, cancellation)
+            .await?)
+    }
+
+    /// Admits and serves a removal.
+    pub async fn remove_content(
+        &self,
+        request: Request,
+        precondition: content::Precondition,
+        cancellation: Cancellation,
+    ) -> Result<(), content::ContentError> {
+        let admitted = self
+            .admit_content(&request, &cancellation, content::ContentVerb::Remove)
+            .await;
+        let (handler, resolved) = match admitted {
+            Ok(admitted) => admitted,
+            Err(error) => {
+                self.report(&request, &Err(error.clone()));
+                return Err(error.into());
+            }
+        };
+        self.report(&request, &Ok(()));
+        Ok(handler
+            .remove(&resolved, precondition, cancellation)
+            .await?)
+    }
+
+    async fn dispatch_inner(
+        &self,
+        request: &Request,
+        cancellation: Cancellation,
+        in_flight: &mut InFlight<'_>,
+        gate: &dyn Gate,
+    ) -> Result<Outcome, DispatchError> {
+        let (entry, request) = self.admit(request, &cancellation).await?;
+        let request = &*request;
         let handler = entry
             .handler
             .as_ref()
