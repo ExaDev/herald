@@ -8,10 +8,13 @@ use serde_json::{Value, json};
 use std::{collections::BTreeMap, future::Future, pin::Pin, sync::Arc};
 use tokio::sync::{mpsc, watch};
 
+#[cfg(feature = "runtime")]
 pub mod contract_schema;
 pub mod exposure;
+#[cfg(feature = "runtime")]
 pub mod runtime;
 pub mod schema_refs;
+#[cfg(feature = "runtime")]
 pub mod service;
 pub mod wire;
 
@@ -559,6 +562,7 @@ impl Dispatcher {
         })
     }
 
+    #[cfg(feature = "runtime")]
     /// Starts an in-process operation independently of the caller's wait. Dropping the returned handle detaches the task; it does not cancel the operation. Runtime or process loss can still leave its outcome unknown.
     pub fn start(
         self: &Arc<Self>,
