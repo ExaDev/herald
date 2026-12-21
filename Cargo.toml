@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "crates/herald-boundary", "crates/herald-mcp", "crates/herald-http"]
+members = [".", "crates/herald-boundary", "crates/herald-mcp", "crates/herald-http", "crates/herald-wasm-test"]
 resolver = "3"
 
 [package]
@@ -23,9 +23,6 @@ tokio = { version = "1.54.1", default-features = false, features = ["sync"] }
 
 [dev-dependencies]
 async-trait = "0.1.92"
-
-# These need a native operating system (sockets, files, a C toolchain), so they are not built for the browser target.
-[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 axum = "0.8"
 axum-server = { version = "0.9", default-features = false, features = ["tls-rustls-no-provider"] }
 kvm-core = { git = "https://github.com/Mearman/kvm-control", rev = "68034b4b9ebc41adc2cd2ab064895fb3473a4289" }
@@ -36,6 +33,3 @@ tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["net", "time", "rt-multi-thread", "test-util"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 url = "2.5.8"
-
-[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
-wasm-bindgen-test = "0.3"

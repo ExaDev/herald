@@ -88,7 +88,7 @@ jobs:
         uses: taiki-e/install-action@15449e3094499af05d8d964a1c884208e4b8b595 # v2.81.11
         with:
           tool: wasm-pack
-      - run: wasm-pack test --node . -- --no-default-features --test wasm
+      - run: wasm-pack test --node crates/herald-wasm-test
 
   # Tags and GitHub releases only: Herald is not published to a registry, so a consumer depends on the release tag. release-plz derives the next version from the conventional commits since the last tag.
   release:
