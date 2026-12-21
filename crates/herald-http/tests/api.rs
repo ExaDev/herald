@@ -163,6 +163,11 @@ async fn world() -> World {
     world_with(None, limits()).await
 }
 
+/// A world whose API shares the `/v1` prefix with routes the product serves itself, behind the same boundary.
+async fn world_composed(product: axum::Router) -> World {
+    build_world(None, limits(), Some(product)).await
+}
+
 /// Records one caller may hold in these suites, far above the few keys any test submits.
 const ROOMY_RECORDS: usize = 1_000;
 /// A retention the fixed clock never reaches, so no record is dropped while a test runs.
@@ -183,6 +188,14 @@ fn roomy_running_limit() -> RunningLimit {
 
 /// A world whose runtime and boundary are bounded as stated, to test the limits themselves.
 async fn world_with(running: Option<RunningLimit>, boundary_limits: Limits) -> World {
+    build_world(running, boundary_limits, None).await
+}
+
+async fn build_world(
+    running: Option<RunningLimit>,
+    boundary_limits: Limits,
+    product: Option<axum::Router>,
+) -> World {
     let policy = Arc::new(Policy);
     let (calls, release) = (Arc::new(AtomicUsize::new(0)), Arc::new(Notify::new()));
     let cancelled = Arc::new(AtomicUsize::new(0));
@@ -263,7 +276,13 @@ async fn world_with(running: Option<RunningLimit>, boundary_limits: Limits) -> W
     let origin_policy =
         OriginPolicy::new([format!("127.0.0.1:{port}")], [ORIGIN.to_string()]).unwrap();
     let boundary = Boundary::new(Arc::new(Tokens), origin_policy, boundary_limits).unwrap();
-    let app = herald_http::router(service.clone(), boundary).unwrap();
+    let mut app = herald_boundary::Guarded::new(
+        herald_http::routes(service.clone(), &boundary).unwrap(),
+        boundary,
+    );
+    if let Some(product) = product {
+        app = app.merge(product);
+    }
     let server = tokio::spawn(async move {
         axum::serve(listener, app.into_make_service())
             .await
@@ -2349,4 +2368,57 @@ async fn what_mcp_says_about_a_tool_matches_what_the_document_says_about_its_rou
     }
     assert_eq!(facts("confirms")["confirmation_required"], true);
     assert_eq!(facts("unsupported")["support"], "Unsupported");
+}
+
+#[tokio::test]
+async fn a_product_serves_its_own_routes_under_the_api_prefix() {
+    use axum::routing::get;
+    let product = axum::Router::new()
+        .route("/v1/pins", get(|| async { "pins" }))
+        .route("/status", get(|| async { "up" }));
+    let w = world_composed(product).await;
+    let root = w.base.trim_end_matches("/v1");
+    let get = |path: String| {
+        let client = w.client.clone();
+        async move {
+            client
+                .get(path)
+                .header("authorization", "Bearer alice-token")
+                .send()
+                .await
+                .unwrap()
+        }
+    };
+    // The product's route under the shared prefix answers, behind the boundary.
+    let pins = get(format!("{root}/v1/pins")).await;
+    assert_eq!(pins.status(), StatusCode::OK);
+    assert_eq!(pins.text().await.unwrap(), "pins");
+    // Herald's own routes still answer beside it.
+    let listed = get(format!("{root}/v1/capabilities")).await;
+    assert_eq!(listed.status(), StatusCode::OK);
+    assert!(
+        get(format!("{root}/v1/openapi.json"))
+            .await
+            .status()
+            .is_success()
+    );
+    assert_eq!(
+        get(format!("{root}/status")).await.text().await.unwrap(),
+        "up"
+    );
+    // The boundary still refuses a caller it cannot authenticate, on the product's route too.
+    let anonymous = w
+        .client
+        .get(format!("{root}/v1/pins"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+    // What no route matches is the typed not-found, under the prefix and outside it.
+    for path in ["/v1/nothing", "/nothing"] {
+        let r = get(format!("{root}{path}")).await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND, "{path}");
+        let body: Value = r.json().await.unwrap();
+        assert_eq!(body["error"]["code"], "not_found", "{path}");
+    }
 }
