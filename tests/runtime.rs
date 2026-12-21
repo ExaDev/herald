@@ -909,10 +909,16 @@ async fn a_remote_caller_cannot_submit_as_another_identity() {
         request: request("victim", json!({"x": 1})),
         key: "k".into(),
     };
-    let reply = remote.submit("mallory".into(), forged).await.unwrap();
+    let reply = remote.submit(who("mallory"), forged).await.unwrap();
     assert!(matches!(reply.result, Ok(Outcome::Success(_))));
     // The operation belongs to mallory's scope, so the victim's key is untouched.
-    assert!(runtime.get("mallory", &reply.id).await.unwrap().is_some());
+    assert!(
+        runtime
+            .get(&who("mallory"), &reply.id)
+            .await
+            .unwrap()
+            .is_some()
+    );
     let victim = runtime
         .submit(request("victim", json!({"x": 2})), "k".into(), live())
         .await;
