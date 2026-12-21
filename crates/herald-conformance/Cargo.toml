@@ -3,6 +3,7 @@ name = "herald-conformance"
 version = "0.1.1"
 edition = "2024"
 license = "MIT"
+publish = false
 description = "Runs one set of cases through every surface a Herald product exposes and checks they agree"
 
 [dependencies]
