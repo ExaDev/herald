@@ -71,6 +71,26 @@ pub enum Resource {
     Any,
 }
 
+/// The fields of a capability's input and output that carry a secret, as RFC 6901 JSON pointers. A durable runtime never stores them: an input field is replaced by `null` in the stored record, and an output field is replaced by `null` in the recorded outcome. The caller of the attempt that ran the handler still receives the real output once; a replay or a later read of the operation sees the redacted one. A secret field is left out of the idempotency digest, so a key reused with only a secret changed is not a conflict and replays the recorded outcome.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+pub struct Secrets {
+    #[serde(default)]
+    pub input: Vec<String>,
+    #[serde(default)]
+    pub output: Vec<String>,
+}
+
+/// `value` with every field the pointers name replaced by `null`. A pointer that names nothing leaves the value as it is.
+pub fn redact(value: &Value, pointers: &[String]) -> Value {
+    let mut redacted = value.clone();
+    for pointer in pointers {
+        if let Some(field) = redacted.pointer_mut(pointer) {
+            *field = Value::Null;
+        }
+    }
+    redacted
+}
+
 /// Schemas and presentation-independent semantics supplied by the product.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct Contract {
@@ -87,6 +107,9 @@ pub struct Contract {
     /// An RFC 6901 JSON pointer to the input field that names the resource the call acts on (for example `/folder`), so the product's ports receive it resolved as [`Request::resource`] instead of each reading the input. `None` for a capability that is not scoped to a resource.
     #[serde(default)]
     pub resource: Option<String>,
+    /// Fields a durable runtime must not store.
+    #[serde(default)]
+    pub secrets: Secrets,
 }
 
 /// Product data an authenticator attaches to a request, such as a verified token chain. It is opaque to Herald and is never read from the wire: a deserialised [`Request`] has none, and nothing a caller sends can set it. A product's ports read it back with [`Context::get`].
@@ -540,6 +563,18 @@ impl Dispatcher {
                 "the resource field {pointer:?} is not a JSON pointer"
             )));
         }
+        for pointer in contract
+            .secrets
+            .input
+            .iter()
+            .chain(&contract.secrets.output)
+        {
+            if !pointer.starts_with('/') {
+                return Err(DispatchError::InvalidSchema(format!(
+                    "the secret field {pointer:?} is not a JSON pointer to a field"
+                )));
+            }
+        }
         if self.entries.contains_key(&contract.id) {
             return Err(DispatchError::DuplicateCapability);
         }
@@ -618,6 +653,11 @@ impl Dispatcher {
                 .await
                 .map_err(|e| DispatchError::Audit(e.0)),
         }
+    }
+
+    /// The registered contract for `id`.
+    pub fn contract(&self, id: &CapabilityId) -> Option<&Contract> {
+        self.entries.get(id).map(|entry| &entry.contract)
     }
 
     /// Returns registered contracts. Exposure policy must be applied by the caller.
