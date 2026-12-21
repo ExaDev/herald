@@ -9,7 +9,7 @@ use herald::{
     service::{Principal, Service},
 };
 use herald_boundary::{Authentication, Authenticator, Boundary, Limits, OriginPolicy};
-use herald_mcp::{EVENTS_TOOL, HeraldMcp, OPERATION_TOOL, rmcp, router};
+use herald_mcp::{CANCEL_TOOL, EVENTS_TOOL, HeraldMcp, OPERATION_TOOL, rmcp, router};
 use rmcp::{
     ServiceExt,
     model::{CallToolRequestParams, CallToolResult},
@@ -386,6 +386,7 @@ async fn both_transports_expose_the_same_tools_with_the_same_schemas() {
             "gated.v1",
             "gatedop.v1",
             "hang.v1",
+            CANCEL_TOOL,
             EVENTS_TOOL,
             OPERATION_TOOL,
             "invalid.v1",
@@ -620,7 +621,7 @@ async fn an_unauthorised_caller_sees_no_tools_and_every_call_looks_like_an_unkno
         let listed: Vec<_> = tools(&client).await.into_iter().map(|(n, _)| n).collect();
         assert_eq!(
             listed,
-            vec![EVENTS_TOOL, OPERATION_TOOL],
+            vec![CANCEL_TOOL, EVENTS_TOOL, OPERATION_TOOL],
             "only the follow tools, which show nothing"
         );
         let unknown = structured(&call(&client, "nothing.v1", json!({})).await);

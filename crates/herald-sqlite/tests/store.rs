@@ -476,7 +476,7 @@ async fn an_operation_lost_after_progress_reads_as_interrupted_and_the_notes_sta
     store.release();
     let reopened = SqliteStore::new(&path);
     reopened.acquire().await.unwrap();
-    assert_eq!(reopened.recover().await.unwrap(), [id.clone()]);
+    assert_eq!(reopened.recover().await.unwrap(), std::slice::from_ref(&id));
     let read = reopened.get(&id).await.unwrap().unwrap();
     assert_eq!(read.state(), &OperationState::Interrupted);
     assert!(
@@ -489,7 +489,7 @@ async fn an_operation_lost_after_progress_reads_as_interrupted_and_the_notes_sta
 #[tokio::test]
 async fn progress_is_capped_per_operation() {
     let dir = tempfile::tempdir().unwrap();
-    let store = SqliteStore::new(&dir.path().join("ops.db"));
+    let store = SqliteStore::new(dir.path().join("ops.db"));
     store.acquire().await.unwrap();
     store.reserve(record("a", "1")).await.unwrap();
     let id = OperationId("op-a-1".into());
