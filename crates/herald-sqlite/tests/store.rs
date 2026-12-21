@@ -4,248 +4,19 @@
 //! with SIGKILL.
 
 use herald::runtime::{
-    OperationEvent, OperationId, OperationRecord, OperationState, OperationStore, Reservation,
-    Runtime, StoreBounds, StoreError,
+    OperationId, OperationRecord, OperationState, OperationStore, Reservation, Runtime, StoreBounds,
 };
 use herald::service::Principal;
 use herald::{
     Authorizer, Cancellation, CapabilityId, Clock, Confirmer, Contract, DispatchError, Dispatcher,
     Handler, Kind, Observer, Outcome, PortFuture, Request, Support, cancellation,
 };
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use herald_sqlite::SqliteStore;
 use serde_json::{Value, json};
-use std::{
-    fs::File,
-    path::PathBuf,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
-    },
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
 };
-
-struct Sqlite {
-    path: PathBuf,
-    held: Mutex<Option<(Connection, File)>>,
-}
-impl Sqlite {
-    fn new(path: PathBuf) -> Self {
-        Self {
-            path,
-            held: Mutex::new(None),
-        }
-    }
-    fn with<T>(
-        &self,
-        f: impl FnOnce(&mut Connection) -> rusqlite::Result<T>,
-    ) -> Result<T, StoreError> {
-        let mut held = self.held.lock().unwrap();
-        let (connection, _) = held
-            .as_mut()
-            .ok_or_else(|| StoreError("the store is not acquired".into()))?;
-        f(connection).map_err(|e| StoreError(e.to_string()))
-    }
-}
-fn record_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<OperationRecord> {
-    let text = |i: usize| row.get::<_, String>(i);
-    let json = |s: String| serde_json::from_str::<Value>(&s).unwrap();
-    Ok(OperationRecord {
-        id: OperationId(text(0)?),
-        scope: text(1)?,
-        key: text(2)?,
-        digest: text(3)?,
-        capability: serde_json::from_value(json(text(4)?)).unwrap(),
-        input: json(text(5)?),
-        events: serde_json::from_value(json(text(6)?)).unwrap(),
-    })
-}
-const COLUMNS: &str = "id, scope, key, digest, capability, input, events";
-
-fn append(events: &[OperationEvent], state: OperationState) -> Vec<OperationEvent> {
-    let mut next = events.to_vec();
-    next.push(OperationEvent {
-        seq: next.len() as u64,
-        state,
-    });
-    next
-}
-
-impl OperationStore for Sqlite {
-    fn bounds(&self) -> Option<StoreBounds> {
-        None
-    }
-    fn reserve<'a>(
-        &'a self,
-        r: OperationRecord,
-    ) -> PortFuture<'a, Result<Reservation, StoreError>> {
-        Box::pin(async move {
-            self.with(|c| {
-                // IMMEDIATE takes the write lock up front, so two deliveries of one key serialise here.
-                let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
-                let existing = tx
-                    .query_row(
-                        &format!("SELECT {COLUMNS} FROM operations WHERE scope = ?1 AND key = ?2"),
-                        params![r.scope, r.key],
-                        record_from,
-                    )
-                    .optional()?;
-                let reservation = match existing {
-                    Some(e) if e.digest == r.digest => Reservation::Existing(e),
-                    Some(_) => Reservation::Conflict,
-                    None => {
-                        tx.execute(
-                            &format!(
-                                "INSERT INTO operations ({COLUMNS}) VALUES (?1,?2,?3,?4,?5,?6,?7)"
-                            ),
-                            params![
-                                r.id.0,
-                                r.scope,
-                                r.key,
-                                r.digest,
-                                json!(r.capability).to_string(),
-                                r.input.to_string(),
-                                json!(r.events).to_string()
-                            ],
-                        )?;
-                        Reservation::New
-                    }
-                };
-                tx.commit()?;
-                Ok(reservation)
-            })
-        })
-    }
-
-    fn complete<'a>(
-        &'a self,
-        id: &'a OperationId,
-        outcome: Outcome,
-    ) -> PortFuture<'a, Result<(), StoreError>> {
-        Box::pin(async move {
-            self.with(|c| {
-                let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
-                let events: Option<String> = tx
-                    .query_row(
-                        "SELECT events FROM operations WHERE id = ?1",
-                        params![id.0],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                let events: Vec<OperationEvent> =
-                    serde_json::from_str(&events.ok_or(rusqlite::Error::QueryReturnedNoRows)?)
-                        .unwrap();
-                if events.last().map(|e| &e.state) != Some(&OperationState::Accepted) {
-                    return Err(rusqlite::Error::InvalidQuery);
-                }
-                let next = append(&events, OperationState::Completed(outcome));
-                tx.execute(
-                    "UPDATE operations SET events = ?1 WHERE id = ?2",
-                    params![json!(next).to_string(), id.0],
-                )?;
-                tx.commit()
-            })
-        })
-    }
-
-    fn get<'a>(
-        &'a self,
-        id: &'a OperationId,
-    ) -> PortFuture<'a, Result<Option<OperationRecord>, StoreError>> {
-        Box::pin(async move {
-            self.with(|c| {
-                c.query_row(
-                    &format!("SELECT {COLUMNS} FROM operations WHERE id = ?1"),
-                    params![id.0],
-                    record_from,
-                )
-                .optional()
-            })
-        })
-    }
-
-    fn recover<'a>(&'a self) -> PortFuture<'a, Result<Vec<OperationId>, StoreError>> {
-        Box::pin(async move {
-            self.with(|c| {
-                let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
-                let accepted: Vec<OperationRecord> = {
-                    let mut statement = tx.prepare(&format!("SELECT {COLUMNS} FROM operations"))?;
-                    statement
-                        .query_map([], record_from)?
-                        .collect::<rusqlite::Result<Vec<_>>>()?
-                        .into_iter()
-                        .filter(|r| r.state() == &OperationState::Accepted)
-                        .collect()
-                };
-                let mut ids = Vec::new();
-                for record in accepted {
-                    let next = append(&record.events, OperationState::Interrupted);
-                    tx.execute(
-                        "UPDATE operations SET events = ?1 WHERE id = ?2",
-                        params![json!(next).to_string(), record.id.0],
-                    )?;
-                    ids.push(record.id);
-                }
-                tx.commit()?;
-                Ok(ids)
-            })
-        })
-    }
-
-    fn abandon<'a>(&'a self, id: &'a OperationId) -> PortFuture<'a, Result<(), StoreError>> {
-        Box::pin(async move {
-            self.with(|c| {
-                let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
-                let events: Option<String> = tx
-                    .query_row(
-                        "SELECT events FROM operations WHERE id = ?1",
-                        params![id.0],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                if let Some(events) = events {
-                    let events: Vec<OperationEvent> = serde_json::from_str(&events).unwrap();
-                    if events.last().map(|e| &e.state) == Some(&OperationState::Accepted) {
-                        let next = append(&events, OperationState::Interrupted);
-                        tx.execute(
-                            "UPDATE operations SET events = ?1 WHERE id = ?2",
-                            params![json!(next).to_string(), id.0],
-                        )?;
-                    }
-                }
-                tx.commit()
-            })
-        })
-    }
-
-    fn acquire<'a>(&'a self) -> PortFuture<'a, Result<(), StoreError>> {
-        Box::pin(async move {
-            // The OS releases this lock when the process dies, which is what lets a replacement open the store after a crash.
-            let lock = File::options()
-                .create(true)
-                .truncate(false)
-                .write(true)
-                .open(self.path.with_extension("lock"))
-                .map_err(|e| StoreError(e.to_string()))?;
-            lock.try_lock()
-                .map_err(|e| StoreError(format!("the store is held: {e}")))?;
-            let connection = Connection::open(&self.path).map_err(|e| StoreError(e.to_string()))?;
-            connection
-                .execute_batch(
-                    "PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;
-                     CREATE TABLE IF NOT EXISTS operations (
-                         id TEXT PRIMARY KEY, scope TEXT NOT NULL, key TEXT NOT NULL, digest TEXT NOT NULL,
-                         capability TEXT NOT NULL, input TEXT NOT NULL, events TEXT NOT NULL,
-                         UNIQUE (scope, key));",
-                )
-                .map_err(|e| StoreError(e.to_string()))?;
-            *self.held.lock().unwrap() = Some((connection, lock));
-            Ok(())
-        })
-    }
-
-    fn release(&self) {
-        *self.held.lock().unwrap() = None;
-    }
-}
 
 struct Ports;
 impl Authorizer for Ports {
@@ -330,8 +101,8 @@ fn request(input: Value) -> Request {
 fn live() -> Cancellation {
     cancellation().1
 }
-fn store(path: &std::path::Path) -> Arc<Sqlite> {
-    Arc::new(Sqlite::new(path.to_path_buf()))
+fn store(path: &std::path::Path) -> Arc<SqliteStore> {
+    Arc::new(SqliteStore::new(path))
 }
 async fn runtime(path: &std::path::Path, calls: &Arc<AtomicUsize>, stall: bool) -> Runtime {
     Runtime::open(dispatcher(calls, stall), store(path))
@@ -527,4 +298,116 @@ async fn a_sigkilled_process_leaves_an_operation_that_reads_as_unknown_and_is_ne
         0,
         "the replacement never ran the handler"
     );
+}
+
+struct Fixed(std::sync::atomic::AtomicU64);
+impl Clock for Fixed {
+    fn now(&self) -> u64 {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+fn record(scope: &str, key: &str) -> OperationRecord {
+    OperationRecord {
+        id: OperationId(format!("op-{scope}-{key}")),
+        scope: scope.into(),
+        key: key.into(),
+        digest: "d".into(),
+        capability: CapabilityId {
+            name: "work".into(),
+            version: 1,
+        },
+        input: json!({}),
+        events: vec![herald::runtime::OperationEvent {
+            seq: 0,
+            state: OperationState::Accepted,
+        }],
+    }
+}
+
+#[tokio::test]
+async fn a_bounded_store_enforces_the_per_caller_quota_and_drops_only_expired_finished_records() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(Fixed(0.into()));
+    let store = SqliteStore::bounded(
+        dir.path().join("ops.db"),
+        StoreBounds::new(2, 10).unwrap(),
+        clock.clone(),
+    );
+    assert_eq!(store.bounds().map(|b| b.per_caller_records()), Some(2));
+    store.acquire().await.unwrap();
+
+    assert_eq!(
+        store.reserve(record("a", "1")).await.unwrap(),
+        Reservation::New
+    );
+    assert_eq!(
+        store.reserve(record("a", "2")).await.unwrap(),
+        Reservation::New
+    );
+    assert_eq!(
+        store.reserve(record("a", "3")).await.unwrap(),
+        Reservation::Full,
+        "a third record exceeds the caller's quota"
+    );
+    assert_eq!(
+        store.reserve(record("b", "1")).await.unwrap(),
+        Reservation::New,
+        "another caller has its own quota"
+    );
+
+    // Finish one at time 0. It is kept while the retention has not passed, and dropped after it.
+    store
+        .complete(&OperationId("op-a-1".into()), Outcome::Success(json!({})))
+        .await
+        .unwrap();
+    clock.0.store(10, Ordering::SeqCst);
+    assert_eq!(
+        store.reserve(record("a", "3")).await.unwrap(),
+        Reservation::Full,
+        "the finished record is still within its retention"
+    );
+    clock.0.store(11, Ordering::SeqCst);
+    assert_eq!(
+        store.reserve(record("a", "3")).await.unwrap(),
+        Reservation::New,
+        "the finished record expired and freed a slot"
+    );
+    assert!(
+        store
+            .get(&OperationId("op-a-1".into()))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .get(&OperationId("op-a-2".into()))
+            .await
+            .unwrap()
+            .is_some(),
+        "a record still accepted is never dropped"
+    );
+}
+
+#[tokio::test]
+async fn a_corrupt_stored_record_is_an_error_and_not_a_panic() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ops.db");
+    let store = SqliteStore::new(&path);
+    store.acquire().await.unwrap();
+    store.reserve(record("a", "1")).await.unwrap();
+    store.release();
+    let connection = rusqlite_open(&path);
+    connection
+        .execute("UPDATE operations SET events = 'not json'", [])
+        .unwrap();
+    drop(connection);
+    store.acquire().await.unwrap();
+    let error = store.get(&OperationId("op-a-1".into())).await.unwrap_err();
+    assert!(error.0.contains("corrupt"), "{error:?}");
+}
+
+fn rusqlite_open(path: &std::path::Path) -> rusqlite::Connection {
+    rusqlite::Connection::open(path).unwrap()
 }
