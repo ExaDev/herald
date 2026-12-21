@@ -28,6 +28,21 @@ pub enum OperationState {
     Accepted,
     Completed(Outcome),
     Interrupted,
+    /// A note the handler reported while it ran (see [`Cancellation::progress`](crate::Cancellation::progress)). It does not change where the operation stands: [`OperationRecord::state`] and [`OperationView::state`] skip it, so an operation with progress events is still `Accepted` until it finishes.
+    Progress(Value),
+}
+
+/// The most progress events one operation keeps. A handler that reports more has the rest dropped, so a runaway handler cannot grow a record without bound; the events that say where the operation stands are never dropped.
+pub const MAX_PROGRESS_EVENTS: usize = 1_000;
+
+/// Where an operation stands given its events: the latest one that is not a progress note.
+pub fn current_state(events: &[OperationEvent]) -> &OperationState {
+    &events
+        .iter()
+        .rev()
+        .find(|e| !matches!(e.state, OperationState::Progress(_)))
+        .expect("an operation starts with an Accepted event")
+        .state
 }
 
 /// One recorded transition. `seq` counts from zero and is the event cursor.
@@ -61,24 +76,16 @@ pub struct OperationView {
 }
 
 impl OperationView {
-    /// The latest state. A view always holds at least the `Accepted` event.
+    /// Where the operation stands. A view always holds at least the `Accepted` event, and progress notes are skipped.
     pub fn state(&self) -> &OperationState {
-        &self
-            .events
-            .last()
-            .expect("a view starts with an Accepted event")
-            .state
+        current_state(&self.events)
     }
 }
 
 impl OperationRecord {
-    /// The latest state. A record always holds at least its `Accepted` event.
+    /// Where the operation stands. A record always holds at least its `Accepted` event, and progress notes are skipped.
     pub fn state(&self) -> &OperationState {
-        &self
-            .events
-            .last()
-            .expect("a record starts with an Accepted event")
-            .state
+        current_state(&self.events)
     }
 }
 
@@ -165,6 +172,14 @@ pub trait OperationStore: Send + Sync {
     fn recover<'a>(&'a self) -> PortFuture<'a, Result<Vec<OperationId>, StoreError>>;
     /// Appends `Interrupted` to one operation if it is still `Accepted`, for a handler that panicked, was stopped at its ceiling or was lost with its supervisor.
     fn abandon<'a>(&'a self, id: &'a OperationId) -> PortFuture<'a, Result<(), StoreError>>;
+    /// Appends a progress note to an operation that is still `Accepted`. Progress is advisory: a store that does not keep it may return `Ok`, and one that does keeps at most [`MAX_PROGRESS_EVENTS`] per operation and drops the rest. It must never change where the operation stands.
+    fn append_progress<'a>(
+        &'a self,
+        _id: &'a OperationId,
+        _note: Value,
+    ) -> PortFuture<'a, Result<(), StoreError>> {
+        Box::pin(async { Ok(()) })
+    }
     /// Claims exclusive use of the store for one runtime. Fails while another runtime holds it.
     fn acquire<'a>(&'a self) -> PortFuture<'a, Result<(), StoreError>>;
     /// Releases the claim. Called when the owning runtime is dropped.
@@ -290,6 +305,35 @@ impl OperationStore for MemoryOperationStore {
         id: &'a OperationId,
     ) -> PortFuture<'a, Result<Option<OperationRecord>, StoreError>> {
         Box::pin(async move { Ok(self.lock().records.iter().find(|r| &r.id == id).cloned()) })
+    }
+
+    fn append_progress<'a>(
+        &'a self,
+        id: &'a OperationId,
+        note: Value,
+    ) -> PortFuture<'a, Result<(), StoreError>> {
+        Box::pin(async move {
+            let mut state = self.lock();
+            if let Some(record) = state
+                .records
+                .iter_mut()
+                .find(|r| &r.id == id && r.state() == &OperationState::Accepted)
+            {
+                let notes = record
+                    .events
+                    .iter()
+                    .filter(|e| matches!(e.state, OperationState::Progress(_)))
+                    .count();
+                if notes < MAX_PROGRESS_EVENTS {
+                    let seq = record.events.len() as u64;
+                    record.events.push(OperationEvent {
+                        seq,
+                        state: OperationState::Progress(note),
+                    });
+                }
+            }
+            Ok(())
+        })
     }
 
     fn abandon<'a>(&'a self, id: &'a OperationId) -> PortFuture<'a, Result<(), StoreError>> {
@@ -695,6 +739,8 @@ impl Runtime {
                 let reserved = Arc::clone(&reserved);
                 let in_flight = Arc::clone(&in_flight);
                 let store = Arc::clone(&store);
+                let gate_store = Arc::clone(&store);
+                let progress_id = attempt_id.clone();
                 let live = Arc::clone(&live);
                 tokio::spawn(async move {
                     // The handler task holds the claim too, so the store stays owned for as long as the handler can still write to it.
@@ -709,7 +755,20 @@ impl Runtime {
                         record_error: Mutex::new(None),
                         secret_output,
                     };
+                    // Progress notes the handler reports are written to the record in order. The writer ends when every clone of the cancellation, and so of the sender, is gone.
+                    let (notes, mut reported) = tokio::sync::mpsc::unbounded_channel();
+                    let cancellation = cancellation.with_progress(notes);
+                    let writer = {
+                        let (store, id) = (gate_store, progress_id);
+                        tokio::spawn(async move {
+                            while let Some(note) = reported.recv().await {
+                                // Progress is advisory, so a store that fails to keep a note does not fail the operation.
+                                let _ = store.append_progress(&id, note).await;
+                            }
+                        })
+                    };
                     let result = dispatcher.dispatch_with(request, cancellation, &gate).await;
+                    drop(writer);
                     let record_error = gate
                         .record_error
                         .into_inner()
@@ -978,6 +1037,9 @@ impl Gate for RuntimeGate<'_> {
                     OperationState::Interrupted => Admission::Replay(Outcome::Unknown(
                         json!({"source": "runtime", "operation": existing.id.0, "state": "interrupted"}),
                     )),
+                    OperationState::Progress(_) => {
+                        unreachable!("`state()` never returns a progress note")
+                    }
                 },
                 Err(error) => Admission::Reject(DispatchError::Store(error.0)),
             }

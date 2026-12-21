@@ -219,6 +219,8 @@ pub struct Cancellation {
     receiver: watch::Receiver<bool>,
     /// Things the requester needs kept alive for as long as the handler runs.
     holds: Vec<Arc<dyn std::any::Any + Send + Sync>>,
+    /// Where a handler's progress notes go, when the call is recorded.
+    progress: Option<mpsc::UnboundedSender<Value>>,
 }
 
 /// Creates a cancellation handle and its associated signal.
@@ -229,6 +231,7 @@ pub fn cancellation() -> (watch::Sender<bool>, Cancellation) {
         Cancellation {
             receiver,
             holds: Vec::new(),
+            progress: None,
         },
     )
 }
@@ -238,6 +241,21 @@ impl Cancellation {
     pub fn with_hold<T: std::any::Any + Send + Sync>(mut self, hold: T) -> Self {
         self.holds.push(Arc::new(hold));
         self
+    }
+
+    /// Sends progress notes to `sink`. The durable runtime installs this for an operation, so a handler's [`Cancellation::progress`] becomes events a client can follow.
+    #[must_use]
+    pub fn with_progress(mut self, sink: mpsc::UnboundedSender<Value>) -> Self {
+        self.progress = Some(sink);
+        self
+    }
+
+    /// Reports how far the handler has got. A client following the operation sees each note, in order, as a progress event; it never changes where the operation stands. Notes are advisory and are dropped when the call is not recorded (a query, or an in-process dispatch) or when the operation already holds `MAX_PROGRESS_EVENTS` of them (see the `runtime` module).
+    pub fn progress(&self, note: Value) {
+        if let Some(sink) = &self.progress {
+            // A closed sink means the operation has finished recording, so the note has nowhere to go.
+            let _ = sink.send(note);
+        }
     }
 
     /// Returns whether cancellation has been requested.
