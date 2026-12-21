@@ -3,7 +3,6 @@ name = "herald-wasm-test"
 version = "0.1.2"
 edition = "2024"
 license = "MIT"
-publish = false
 description = "Runs Herald's in-process dispatcher under a JavaScript runtime, with no Tokio runtime behind it"
 
 # Its own crate so the browser build does not compile the native-only integration tests of the main crate.
