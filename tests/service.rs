@@ -2232,7 +2232,10 @@ async fn the_authenticators_context_reaches_the_authoriser_and_the_wire_cannot_s
     .unwrap();
     let (runtime, _) = Runtime::open_limited(
         Arc::new(d),
-        Arc::new(MemoryOperationStore::default()),
+        Arc::new(MemoryOperationStore::bounded(
+            StoreBounds::new(100, 1).unwrap(),
+            policy.clone(),
+        )),
         RunningLimit::new(8, 8, Duration::from_secs(60)).unwrap(),
     )
     .await
