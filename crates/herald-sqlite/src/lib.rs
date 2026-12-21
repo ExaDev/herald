@@ -7,8 +7,8 @@
 use herald::{
     Clock, PortFuture,
     runtime::{
-        OperationEvent, OperationId, OperationRecord, OperationState, OperationStore, Reservation,
-        StoreBounds, StoreError,
+        MAX_PROGRESS_EVENTS, OperationEvent, OperationId, OperationRecord, OperationState,
+        OperationStore, Reservation, StoreBounds, StoreError, current_state,
     },
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -92,10 +92,9 @@ fn append(events: &[OperationEvent], state: OperationState) -> Vec<OperationEven
     next
 }
 
+/// Whether the operation has finished: where it stands is the latest event that is not a progress note.
 fn is_finished(events: &[OperationEvent]) -> bool {
-    events
-        .last()
-        .is_some_and(|e| e.state != OperationState::Accepted)
+    !events.is_empty() && current_state(events) != &OperationState::Accepted
 }
 
 impl OperationStore for SqliteStore {
@@ -183,6 +182,45 @@ impl OperationStore for SqliteStore {
         outcome: herald::Outcome,
     ) -> PortFuture<'a, Result<(), StoreError>> {
         Box::pin(async move { self.finish(id, OperationState::Completed(outcome), true) })
+    }
+
+    fn append_progress<'a>(
+        &'a self,
+        id: &'a OperationId,
+        note: serde_json::Value,
+    ) -> PortFuture<'a, Result<(), StoreError>> {
+        Box::pin(async move {
+            self.with(|c| {
+                let tx = c
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .map_err(fail)?;
+                let events: Option<String> = tx
+                    .query_row(
+                        "SELECT events FROM operations WHERE id = ?1",
+                        params![id.0],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(fail)?;
+                // A note for an operation that is gone or finished is dropped: progress is advisory and never changes where the operation stands.
+                if let Some(text) = events {
+                    let events: Vec<OperationEvent> = parse(&text)?;
+                    let notes = events
+                        .iter()
+                        .filter(|e| matches!(e.state, OperationState::Progress(_)))
+                        .count();
+                    if !events.is_empty() && !is_finished(&events) && notes < MAX_PROGRESS_EVENTS {
+                        let next = append(&events, OperationState::Progress(note));
+                        tx.execute(
+                            "UPDATE operations SET events = ?1 WHERE id = ?2",
+                            params![json!(next).to_string(), id.0],
+                        )
+                        .map_err(fail)?;
+                    }
+                }
+                tx.commit().map_err(fail)
+            })
+        })
     }
 
     fn get<'a>(
