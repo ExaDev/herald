@@ -77,6 +77,7 @@ async fn subscription_events_are_validated() {
                 metadata: herald::Metadata::default(),
                 resource: None,
                 secrets: herald::Secrets::default(),
+                content: None,
             },
             ports,
         )
@@ -143,6 +144,7 @@ async fn discovery_preserves_support_and_denies_unavailable_operations() {
                     metadata: herald::Metadata::default(),
                     resource: None,
                     secrets: herald::Secrets::default(),
+                    content: None,
                 },
                 ports.clone(),
             )

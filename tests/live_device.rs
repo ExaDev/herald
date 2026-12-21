@@ -119,6 +119,7 @@ async fn herald_reads_status_and_discovery_from_a_physical_device() {
                 metadata: herald::Metadata::default(),
                 resource: None,
                 secrets: herald::Secrets::default(),
+                content: None,
             },
             Arc::new(ReadStatus(device)),
         )

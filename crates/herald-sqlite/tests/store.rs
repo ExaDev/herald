@@ -76,6 +76,7 @@ fn dispatcher(calls: &Arc<AtomicUsize>, stall: bool) -> Arc<Dispatcher> {
             metadata: herald::Metadata::default(),
             resource: None,
             secrets: herald::Secrets::default(),
+            content: None,
         },
         Arc::new(Work {
             calls: calls.clone(),

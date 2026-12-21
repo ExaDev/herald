@@ -217,6 +217,11 @@ fn tool_of(descriptor: &Descriptor) -> Tool {
                     "Query {} (version {}).",
                     descriptor.id.name, descriptor.id.version
                 ),
+                // Content is not offered as a tool, so this is never shown.
+                Kind::Content => format!(
+                    "Content {} (version {}).",
+                    descriptor.id.name, descriptor.id.version
+                ),
             },
         }),
         object(tool_input_schema(descriptor)),
@@ -381,7 +386,12 @@ impl ServerHandler for HeraldMcp {
             .await
             .iter()
             // A tool's arguments are an object, so a query whose input schema does not declare `type: object` at its root is not offered.
-            .filter(|d| d.kind == Kind::Operation || input_is_object(d))
+            .filter(|d| match d.kind {
+                Kind::Operation => true,
+                Kind::Query | Kind::Subscription => input_is_object(d),
+                // Bytes do not travel as a tool's arguments or result.
+                Kind::Content => false,
+            })
             .map(tool_of)
             .collect();
         // A tool's output schema is an object at its root, as clients of older protocol revisions expect. A failed follow is the typed error body, so the schema admits it as well as the view.

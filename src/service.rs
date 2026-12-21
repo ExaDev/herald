@@ -3,6 +3,7 @@
 use crate::{
     Cancellation, CapabilityId, DispatchError, Dispatcher, Kind, Metadata, Outcome, Request,
     Support,
+    content::{ContentError, ContentFailure, ContentMeta, Download, Precondition, Upload},
     exposure::{Exposure, Surface},
     runtime::{Cancelled, OperationEvent, OperationId, OperationView, Runtime, Started},
     wire::{ErrorCode, WireError},
@@ -101,6 +102,9 @@ pub struct Descriptor {
     pub input_schema: Value,
     pub output_schema: Value,
     pub error_schema: Value,
+    /// What a content capability does and accepts. Absent for every other kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<crate::content::ContentSpec>,
     /// What each event of a subscription looks like. Absent for a query or an operation, which have no events.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event_schema: Option<Value>,
@@ -262,7 +266,11 @@ pub struct Service {
     dispatcher: Arc<Dispatcher>,
     runtime: Arc<Runtime>,
     exposure: Exposure,
+    max_upload: u64,
 }
+
+/// The most bytes one upload may carry unless the product sets another with [`Service::with_max_upload`].
+pub const DEFAULT_MAX_UPLOAD_BYTES: u64 = 64 << 20;
 
 impl Service {
     /// The runtime's bound on running operations. An adapter that serves callers over a network requires one, since a detached operation outlives the request that started it and nothing else limits how many a caller can leave running.
@@ -276,7 +284,20 @@ impl Service {
             dispatcher: Arc::clone(runtime.dispatcher()),
             runtime,
             exposure,
+            max_upload: DEFAULT_MAX_UPLOAD_BYTES,
         }
+    }
+
+    /// Sets the most bytes one upload may carry. An adapter enforces it while it reads the body, so an upload that goes past it is refused as too large and its handler is told the body failed.
+    #[must_use]
+    pub fn with_max_upload(mut self, bytes: u64) -> Self {
+        self.max_upload = bytes;
+        self
+    }
+
+    /// The most bytes one upload may carry.
+    pub fn max_upload(&self) -> u64 {
+        self.max_upload
     }
 
     /// The capabilities exposed on `surface` that the principal is authorised for. Authorisation is probed with a null input, so the product's policy must give a stable answer for it; a policy that depends on input is decided again at call time.
@@ -296,6 +317,7 @@ impl Service {
                 input_schema: contract.input_schema.clone(),
                 output_schema: contract.output_schema.clone(),
                 error_schema: contract.error_schema.clone(),
+                content: contract.content.clone(),
                 event_schema: (contract.kind == Kind::Subscription)
                     .then(|| contract.event_schema.clone()),
                 confirmation_required: contract.confirmation_required,
@@ -456,7 +478,8 @@ impl Service {
                 let submission = self.runtime.submit(request, key, cancellation).await;
                 Ok(Executed::Call(finished(submission)?))
             }
-            Kind::Subscription => Err(not_found()),
+            // A subscription and a piece of content each have a way in of their own.
+            Kind::Subscription | Kind::Content => Err(not_found()),
         }
     }
 
@@ -576,6 +599,65 @@ impl Service {
         Ok(WireSubscription { subscription })
     }
 
+    /// The verb of the content capability `capability` names, or `None` for any other. It reads the contract and authorises nothing, so an adapter calls it only after [`Service::prepare`] has admitted the caller.
+    pub fn content_verb(&self, capability: &CapabilityId) -> Option<crate::content::ContentVerb> {
+        self.dispatcher
+            .contract(capability)
+            .and_then(|contract| contract.content.as_ref())
+            .map(|spec| spec.verb)
+    }
+
+    /// Reads the content a prepared request names. Prepare it with [`Shape::Direct`]: the payload is the metadata that names the content.
+    pub async fn read_content(
+        &self,
+        prepared: Prepared,
+        precondition: Precondition,
+        cancellation: Cancellation,
+    ) -> Result<Download, WireError> {
+        let request = self.content_request(prepared)?;
+        self.dispatcher
+            .read_content(request, precondition, cancellation)
+            .await
+            .map_err(content_error)
+    }
+
+    /// Replaces the content a prepared request names with `upload`. The product's limit on the size of an upload is the adapter's to enforce while it reads the body, since only it sees the bytes arrive.
+    pub async fn write_content(
+        &self,
+        prepared: Prepared,
+        precondition: Precondition,
+        upload: Upload,
+        cancellation: Cancellation,
+    ) -> Result<ContentMeta, WireError> {
+        let request = self.content_request(prepared)?;
+        self.dispatcher
+            .write_content(request, precondition, upload, cancellation)
+            .await
+            .map_err(content_error)
+    }
+
+    /// Removes the content a prepared request names.
+    pub async fn remove_content(
+        &self,
+        prepared: Prepared,
+        precondition: Precondition,
+        cancellation: Cancellation,
+    ) -> Result<(), WireError> {
+        let request = self.content_request(prepared)?;
+        self.dispatcher
+            .remove_content(request, precondition, cancellation)
+            .await
+            .map_err(content_error)
+    }
+
+    /// The request for a prepared content capability, or `not_found` for any other kind.
+    fn content_request(&self, prepared: Prepared) -> Result<Request, WireError> {
+        if prepared.kind != Kind::Content {
+            return Err(not_found());
+        }
+        Ok(self.request(&prepared.principal, &prepared.capability, prepared.input))
+    }
+
     fn request(&self, principal: &Principal, capability: &CapabilityId, input: Value) -> Request {
         Request {
             capability: capability.clone(),
@@ -631,6 +713,22 @@ impl WireSubscription {
             .recv()
             .await
             .map(|event| event.map_err(|e| dispatch_error(&e)))
+    }
+}
+
+fn content_error(error: ContentError) -> WireError {
+    match error {
+        ContentError::Refused(error) => dispatch_error(&error),
+        ContentError::Failed(ContentFailure::NotFound) => {
+            WireError::new(ErrorCode::NotFound, "no such content")
+        }
+        ContentError::Failed(ContentFailure::PreconditionFailed) => WireError::new(
+            ErrorCode::PreconditionFailed,
+            "the content is not in the state the request required",
+        ),
+        ContentError::Failed(ContentFailure::Source(detail)) => {
+            WireError::from(&DispatchError::SubscriptionSource(detail))
+        }
     }
 }
 

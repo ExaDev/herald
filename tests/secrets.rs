@@ -84,6 +84,7 @@ async fn open() -> (Runtime, Arc<Product>, Arc<MemoryOperationStore>) {
                 input: vec!["/credentials/password".into()],
                 output: vec!["/token".into()],
             },
+            content: None,
         },
         product.clone(),
     )
@@ -221,6 +222,7 @@ fn a_secret_field_that_is_not_a_json_pointer_is_refused_at_registration() {
                 input: vec!["password".into()],
                 output: vec![],
             },
+            content: None,
         },
         product,
     );

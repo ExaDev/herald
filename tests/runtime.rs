@@ -109,6 +109,7 @@ fn dispatcher(ports: &Arc<Ports>, calls: &Arc<AtomicUsize>, stall: bool) -> Arc<
             metadata: herald::Metadata::default(),
             resource: None,
             secrets: herald::Secrets::default(),
+            content: None,
         },
         Arc::new(Mutation {
             calls: calls.clone(),
@@ -327,6 +328,7 @@ async fn dropping_the_caller_does_not_abandon_the_operation() {
             metadata: herald::Metadata::default(),
             resource: None,
             secrets: herald::Secrets::default(),
+            content: None,
         },
         Arc::new(Gated {
             calls: calls.clone(),
@@ -422,6 +424,7 @@ async fn a_panicking_handler_is_recorded_as_interrupted_not_left_accepted() {
             metadata: herald::Metadata::default(),
             resource: None,
             secrets: herald::Secrets::default(),
+            content: None,
         },
         Arc::new(Panicking),
     )
@@ -700,6 +703,7 @@ async fn a_response_that_violates_its_contract_is_recorded_as_unknown_not_left_a
             metadata: herald::Metadata::default(),
             resource: None,
             secrets: herald::Secrets::default(),
+            content: None,
         },
         Arc::new(Violating),
     )
@@ -749,6 +753,7 @@ fn dispatcher_with(
             metadata: herald::Metadata::default(),
             resource: None,
             secrets: herald::Secrets::default(),
+            content: None,
         },
         handler,
     )
@@ -1192,6 +1197,7 @@ async fn a_confirmation_claimed_in_an_envelope_is_not_taken_from_the_wire() {
             metadata: herald::Metadata::default(),
             resource: None,
             secrets: herald::Secrets::default(),
+            content: None,
         },
         Arc::new(Mutation {
             calls: Arc::new(AtomicUsize::new(0)),
@@ -1421,6 +1427,7 @@ async fn a_ceiling_reached_before_the_record_is_reserved_reports_that_nothing_ra
             metadata: herald::Metadata::default(),
             resource: None,
             secrets: herald::Secrets::default(),
+            content: None,
         },
         Arc::new(Mutation {
             calls: calls.clone(),
@@ -1721,6 +1728,7 @@ async fn a_handlers_progress_notes_are_events_in_order_and_do_not_change_the_sta
             metadata: herald::Metadata::default(),
             resource: None,
             secrets: herald::Secrets::default(),
+            content: None,
         },
         Arc::new(Steps {
             reached: reached.clone(),
@@ -1813,6 +1821,7 @@ async fn waiting_runtime() -> Runtime {
             metadata: herald::Metadata::default(),
             resource: None,
             secrets: herald::Secrets::default(),
+            content: None,
         },
         Arc::new(UntilCancelled),
     )

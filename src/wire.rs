@@ -66,6 +66,8 @@ error_codes! {
     ForbiddenOrigin,
     /// The route exists but does not take that method.
     MethodNotAllowed,
+    /// A precondition on the content's current state did not hold, so nothing was changed.
+    PreconditionFailed,
 }
 
 /// An error as an adapter reports it.

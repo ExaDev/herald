@@ -270,6 +270,7 @@ fn contract(name: &str, kind: Kind, confirmation: bool, support: Support) -> Con
         metadata: herald::Metadata::default(),
         resource: None,
         secrets: herald::Secrets::default(),
+        content: None,
     }
 }
 fn request(name: &str) -> Request {

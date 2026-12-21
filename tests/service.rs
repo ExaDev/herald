@@ -107,6 +107,7 @@ fn contract(name: &str, kind: Kind, confirmation: bool) -> Contract {
         metadata: herald::Metadata::default(),
         resource: None,
         secrets: herald::Secrets::default(),
+        content: None,
     }
 }
 fn who(name: &str) -> Principal {
@@ -2250,6 +2251,7 @@ async fn the_authenticators_context_reaches_the_authoriser_and_the_wire_cannot_s
             metadata: herald::Metadata::default(),
             resource: None,
             secrets: herald::Secrets::default(),
+            content: None,
         },
         Arc::new(Echo),
     )

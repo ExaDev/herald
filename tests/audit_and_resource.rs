@@ -114,6 +114,7 @@ fn contract(name: &str, kind: Kind, resource: Option<&str>) -> Contract {
         metadata: herald::Metadata::default(),
         resource: resource.map(str::to_owned),
         secrets: herald::Secrets::default(),
+        content: None,
     }
 }
 
