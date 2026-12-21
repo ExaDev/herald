@@ -4,6 +4,12 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Cut a release from main (forces a patch bump when there is nothing new to release)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -17,11 +23,98 @@ jobs:
     name: Required checks
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
       - run: cargo fmt --check
       - run: cargo test --workspace --locked
       - run: cargo clippy --workspace --locked --all-targets -- -D warnings
+
+  # Herald is consumed on macOS, Windows, iOS, Android and in browsers, so the suite runs on the desktop platforms and the core crate is type-checked for every other target a consumer ships to.
+  test-platform:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+      - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
+      - run: cargo test --workspace --locked
+
+  check-target:
+    name: Check (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - x86_64-pc-windows-msvc
+          - aarch64-apple-ios
+          - aarch64-linux-android
+          - wasm32-unknown-unknown
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
+        with:
+          key: ${{ matrix.target }}
+      - run: cargo check -p herald --lib --locked --target ${{ matrix.target }}
+
+  # Tags and GitHub releases only: Herald is not published to a registry, so a consumer depends on the release tag. release-plz derives the next version from the conventional commits since the last tag.
+  release:
+    name: Release
+    needs: [check, test-platform, check-target]
+    if: >
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' ||
+       (github.event_name == 'workflow_dispatch' && inputs.release))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+      - name: Install release-plz
+        uses: taiki-e/install-action@15449e3094499af05d8d964a1c884208e4b8b595 # v2.81.11
+        with:
+          tool: release-plz
+      - name: Bump versions
+        run: release-plz update
+      - name: Commit and push the version bump
+        id: bump
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            if [ "${{ github.event_name }}" != "workflow_dispatch" ]; then
+              echo "No releasable commits"
+              echo "bumped=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            CUR=$(grep -m1 '^version = ' Cargo.toml | sed -E 's/version = "(.*)"/\1/')
+            NEW=$(echo "$CUR" | awk -F. '{printf "%d.%d.%d", $1, $2, $3 + 1}')
+            for manifest in Cargo.toml crates/*/Cargo.toml; do
+              awk -v new="$NEW" '!done && /^version = "[^"]*"/ {sub(/"[^"]*"/, "\"" new "\""); done=1} {print}' "$manifest" > "$manifest.tmp"
+              mv "$manifest.tmp" "$manifest"
+            done
+            cargo update --workspace
+            git add -A
+          fi
+          VERSION=$(grep -m1 '^version = ' Cargo.toml | sed -E 's/version = "(.*)"/\1/')
+          git commit -m "chore: release v${VERSION} [skip ci]"
+          git push
+          echo "bumped=true" >> "$GITHUB_OUTPUT"
+      - name: Create the tag and GitHub release
+        if: steps.bump.outputs.bumped == 'true'
+        run: release-plz release --git-token ${{ secrets.GITHUB_TOKEN }}
