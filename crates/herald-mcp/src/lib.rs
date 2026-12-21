@@ -24,7 +24,8 @@ use herald::{
     runtime::OperationId,
     schema_refs::{lift_schema, rewrite_refs, strip_resource_keywords},
     service::{
-        Descriptor, Executed, MAX_KEY_BYTES, Mode, Principal, Service, Shape, UnboundedRuntime,
+        Descriptor, Executed, MAX_KEY_BYTES, Mode, Prepared, Principal, Service, Shape,
+        UnboundedRuntime,
     },
     wire::{ErrorCode, WireError},
 };
@@ -192,8 +193,8 @@ pub fn tool_input_schema(descriptor: &Descriptor) -> Value {
 fn tool_of(descriptor: &Descriptor) -> Tool {
     let metadata = &descriptor.metadata;
     let mut annotations = rmcp::model::ToolAnnotations::default()
-        // A query changes nothing, which a client may rely on to call it without asking.
-        .read_only(descriptor.kind == Kind::Query)
+        // A query and a subscription change nothing, which a client may rely on to call them without asking.
+        .read_only(descriptor.kind != Kind::Operation)
         .destructive(metadata.destructive)
         .idempotent(metadata.idempotent);
     annotations.title = metadata.title.clone();
@@ -206,7 +207,11 @@ fn tool_of(descriptor: &Descriptor) -> Tool {
                     "Operation {} (version {}).",
                     descriptor.id.name, descriptor.id.version
                 ),
-                _ => format!(
+                Kind::Subscription => format!(
+                    "Subscription {} (version {}): each event is a progress notification, so the call needs a progress token and ends when the source does or the request is cancelled.",
+                    descriptor.id.name, descriptor.id.version
+                ),
+                Kind::Query => format!(
                     "Query {} (version {}).",
                     descriptor.id.name, descriptor.id.version
                 ),
@@ -222,6 +227,7 @@ fn tool_of(descriptor: &Descriptor) -> Tool {
             "kind": descriptor.kind,
             "confirmation_required": descriptor.confirmation_required,
             "support": descriptor.support,
+            "event_schema": descriptor.event_schema,
         }
     }))))
 }
@@ -237,6 +243,15 @@ fn object_map(value: Value) -> Map<String, Value> {
 pub fn tool_output_schema(descriptor: &Descriptor) -> Value {
     const BASE: &str = "#/$defs/";
     let mut defs = shared_schemas(BASE);
+    if descriptor.kind == Kind::Subscription {
+        // The events travel as progress notifications; the result only says how many there were.
+        let error = json!({"$ref": format!("{BASE}ErrorResponse")});
+        return json!({"type": "object", "anyOf": [
+            {"type": "object", "required": ["events"], "additionalProperties": false,
+             "properties": {"events": {"type": "integer", "minimum": 0}}},
+            error
+        ], "$defs": defs});
+    }
     let output = lift_schema(&descriptor.output_schema, "output", &mut defs, BASE);
     let error = lift_schema(&descriptor.error_schema, "error", &mut defs, BASE);
     let result = call_result(&output, &error);
@@ -297,6 +312,52 @@ fn cancellation_from(context: &RequestContext<RoleServer>) -> (Cancellation, imp
     (cancellation, Stop(forward))
 }
 
+impl HeraldMcp {
+    /// Runs a subscription as one long tool call. Each event is a progress notification whose message is the event as JSON, sent to the client that asked and tied to its progress token, which a call must carry because a client without one has no way to receive events. The call returns `{"events": n}` when the source ends, and a client stops it by cancelling the request, or by ending the connection over the stateless network transport. A notification is awaited before the next event is read, so a slow client slows the producer instead of growing a queue.
+    async fn stream(
+        &self,
+        prepared: Prepared,
+        context: &RequestContext<RoleServer>,
+    ) -> CallToolResponse {
+        let Some(token) = context.meta.get_progress_token() else {
+            return bad_argument("a subscription needs a progress token in `_meta`");
+        };
+        let (cancellation, _stop) = cancellation_from(context);
+        let cancellation = match Self::admitted(context) {
+            Some(admitted) => cancellation.with_hold(admitted),
+            None => cancellation,
+        };
+        let mut subscription = match self.service.subscribe(prepared, cancellation).await {
+            Ok(subscription) => subscription,
+            Err(error) => return failure(error),
+        };
+        let mut sent: u64 = 0;
+        loop {
+            let next = tokio::select! {
+                next = subscription.recv() => next,
+                () = context.ct.cancelled() => {
+                    return failure(WireError::new(ErrorCode::Cancelled, "the subscription was cancelled"));
+                }
+            };
+            let Some(next) = next else {
+                return success(json!({ "events": sent }));
+            };
+            let message = match next {
+                Ok(event) => event.to_string(),
+                // A failure the source reports ends the call: the next event would follow an error the client has not seen.
+                Err(error) => return failure(error),
+            };
+            sent += 1;
+            let notification =
+                rmcp::model::ProgressNotificationParam::new(token.clone(), sent as f64)
+                    .with_message(message);
+            if context.peer.notify_progress(notification).await.is_err() {
+                return failure(WireError::new(ErrorCode::Cancelled, "the client went away"));
+            }
+        }
+    }
+}
+
 impl ServerHandler for HeraldMcp {
     fn get_info(&self) -> InitializeResult {
         InitializeResult::new(ServerCapabilities::builder().enable_tools().build())
@@ -318,7 +379,7 @@ impl ServerHandler for HeraldMcp {
             .await
             .iter()
             // A tool's arguments are an object, so a query whose input schema does not declare `type: object` at its root is not offered.
-            .filter(|d| d.kind != Kind::Query || input_is_object(d))
+            .filter(|d| d.kind == Kind::Operation || input_is_object(d))
             .map(tool_of)
             .collect();
         // A tool's output schema is an object at its root, as clients of older protocol revisions expect. A failed follow is the typed error body, so the schema admits it as well as the view.
@@ -440,6 +501,9 @@ impl ServerHandler for HeraldMcp {
                 ErrorCode::Cancelled,
                 "cancelled before it ran",
             )));
+        }
+        if *prepared.kind() == Kind::Subscription {
+            return Ok(self.stream(prepared, &context).await);
         }
         // A synchronous call ends when the protocol cancels the request. A detached operation outlives the request that started it, so the request's cancellation must not reach it.
         let detached = *prepared.kind() == Kind::Operation && prepared.detach();

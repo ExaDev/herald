@@ -252,8 +252,7 @@ async fn exposure_is_per_surface_and_an_unexposed_capability_looks_unknown() {
     let f = fixture().await;
     let service = f.service(all(Surface::Mcp));
     let alice = who("alice");
-    // Subscriptions are not advertised until they have a call path.
-    assert_eq!(service.list(&alice, Surface::Mcp).await.len(), 7);
+    assert_eq!(service.list(&alice, Surface::Mcp).await.len(), 8);
     assert!(service.list(&alice, Surface::Api).await.is_empty());
     let unexposed = service
         .call(&alice, Surface::Api, &id("read"), json!({}), None, live())
@@ -1013,22 +1012,43 @@ async fn starting_a_query_is_a_bad_request_only_after_the_caller_is_authorised()
 }
 
 #[tokio::test]
-async fn a_subscription_is_neither_listed_nor_callable_on_these_surfaces() {
+async fn a_subscription_is_listed_with_its_event_schema_and_has_only_its_own_way_in() {
     let f = fixture().await;
     let service = f.service(all(Surface::Api));
     let alice = who("alice");
+    let listed = service.list(&alice, Surface::Api).await;
+    let events = listed
+        .iter()
+        .find(|d| d.kind == Kind::Subscription)
+        .expect("the subscription is listed");
+    assert_eq!(events.event_schema, Some(json!(true)));
     assert!(
-        service
-            .list(&alice, Surface::Api)
-            .await
+        listed
             .iter()
-            .all(|d| d.kind != Kind::Subscription)
+            .filter(|d| d.kind != Kind::Subscription)
+            .all(|d| d.event_schema.is_none())
     );
+    // It is not a call, and no other kind is a subscription.
     let err = service
         .call(&alice, Surface::Api, &id("events"), json!({}), None, live())
         .await
         .unwrap_err();
     assert_eq!(err.code, ErrorCode::NotFound);
+    let prepared = service
+        .prepare(&alice, Surface::Api, &id("read"), json!({}), |_| {
+            Shape::Direct
+        })
+        .await
+        .unwrap();
+    let err = service.subscribe(prepared, live()).await.err().unwrap();
+    assert_eq!(err.code, ErrorCode::NotFound);
+    let prepared = service
+        .prepare(&alice, Surface::Api, &id("events"), json!({}), |_| {
+            Shape::Direct
+        })
+        .await
+        .unwrap();
+    assert!(service.subscribe(prepared, live()).await.is_ok());
 }
 
 #[tokio::test]
