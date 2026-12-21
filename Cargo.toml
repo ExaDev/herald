@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "crates/herald-boundary", "crates/herald-mcp", "crates/herald-http", "crates/herald-wasm-test", "crates/herald-conformance", "crates/herald-sqlite", "crates/herald-cli"]
+members = [".", "crates/herald-boundary", "crates/herald-mcp", "crates/herald-http", "crates/herald-wasm-test", "crates/herald-conformance", "crates/herald-sqlite", "crates/herald-cli", "crates/herald-tui"]
 resolver = "3"
 
 [package]
