@@ -2,6 +2,7 @@
 name = "herald-boundary"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
 description = "Authentication and origin policy at the edge of Herald's network adapters"
 
 [dependencies]
