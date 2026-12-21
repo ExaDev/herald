@@ -21,7 +21,7 @@ use herald::{
     Cancellation, CapabilityId, Kind,
     contract_schema::{call_result, input_is_object, shared_schemas, start_result},
     exposure::Surface,
-    runtime::OperationId,
+    runtime::{Cancelled, OperationId},
     schema_refs::{lift_schema, rewrite_refs, strip_resource_keywords},
     service::{
         Descriptor, Executed, MAX_KEY_BYTES, Mode, Prepared, Principal, Service, Shape,
@@ -50,6 +50,8 @@ const MISSING_BOUNDARY: &str = "the boundary middleware is not installed";
 pub const OPERATION_TOOL: &str = "herald.operation";
 /// The tool that reads an operation's events from a cursor.
 pub const EVENTS_TOOL: &str = "herald.events";
+/// The tool that asks a running operation's handler to stop.
+pub const CANCEL_TOOL: &str = "herald.cancel";
 
 /// Where the caller's identity comes from.
 #[derive(Clone)]
@@ -411,6 +413,21 @@ impl ServerHandler for HeraldMcp {
             .with_raw_output_schema(object(shared("OperationEvents")))
             .annotate(read_only()),
         );
+        tools.push(
+            follow_tool(
+                CANCEL_TOOL,
+                "Ask the handler of a running operation you started to stop. Stopping is cooperative: follow the operation for its outcome.",
+                json!({"type":"object","required":["id"],"additionalProperties":false,"properties":{"id":{"type":"string"}}}),
+            )
+            .with_raw_output_schema(object(json!({
+                "type": "object",
+                "anyOf": [
+                    {"type": "object", "required": ["state"], "properties": {"state": {"enum": ["cancelling", "not_running"]}}},
+                    {"$ref": "#/$defs/ErrorResponse"}
+                ],
+                "$defs": shared_schemas("#/$defs/")
+            }))),
+        );
         Ok(ListToolsResult::with_all_items(tools))
     }
 
@@ -436,12 +453,12 @@ impl ServerHandler for HeraldMcp {
             unreachable!("the payload was built as an object");
         };
 
-        if name == OPERATION_TOOL || name == EVENTS_TOOL {
+        if name == OPERATION_TOOL || name == EVENTS_TOOL || name == CANCEL_TOOL {
             // The schema published for these tools allows no other argument, so none is accepted.
-            let allowed: &[&str] = if name == OPERATION_TOOL {
-                &["id"]
-            } else {
+            let allowed: &[&str] = if name == EVENTS_TOOL {
                 &["id", "cursor"]
+            } else {
+                &["id"]
             };
             if arguments.keys().any(|key| !allowed.contains(&key.as_str())) {
                 return Ok(bad_argument("unexpected argument"));
@@ -450,6 +467,15 @@ impl ServerHandler for HeraldMcp {
                 return Ok(bad_argument("`id` must be a string"));
             };
             let id = OperationId(id.to_owned());
+            if name == CANCEL_TOOL {
+                return Ok(
+                    match self.service.cancel(&principal, Surface::Mcp, &id).await {
+                        Ok(Cancelled::Requested) => success(json!({"state": "cancelling"})),
+                        Ok(Cancelled::NotRunning) => success(json!({"state": "not_running"})),
+                        Err(error) => failure(error),
+                    },
+                );
+            }
             return Ok(if name == OPERATION_TOOL {
                 match self.service.operation(&principal, Surface::Mcp, &id).await {
                     Ok(view) => success(json!(view)),

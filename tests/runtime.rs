@@ -1,5 +1,5 @@
 use herald::runtime::{
-    MemoryOperationStore, OperationEvent, OperationId, OperationRecord, OperationState,
+    Cancelled, MemoryOperationStore, OperationEvent, OperationId, OperationRecord, OperationState,
     OperationStore, Reservation, RunningLimit, Runtime, Started, StoreBounds, StoreError,
     Submission, SubmitEnvelope, Transport, TransportError,
 };
@@ -1779,4 +1779,108 @@ async fn a_handlers_progress_notes_are_events_in_order_and_do_not_change_the_sta
         }
         tokio::task::yield_now().await;
     }
+}
+
+/// Waits for its cancellation and reports that it was stopped, so a test sees who asked it to.
+struct UntilCancelled;
+impl Handler for UntilCancelled {
+    fn invoke<'a>(
+        &'a self,
+        _: &'a Request,
+        mut cancellation: Cancellation,
+    ) -> PortFuture<'a, Outcome> {
+        Box::pin(async move {
+            cancellation.cancelled().await;
+            Outcome::Error(json!({"stopped": true}))
+        })
+    }
+}
+
+async fn waiting_runtime() -> Runtime {
+    let ports = Ports::allowing();
+    let mut d = Dispatcher::new(ports.clone(), ports.clone(), ports.clone(), ports.clone());
+    d.register(
+        Contract {
+            id: id(),
+            kind: Kind::Operation,
+            input_schema: json!({"type":"object"}),
+            output_schema: json!({"type":"object"}),
+            error_schema: json!({"type":"object"}),
+            event_schema: json!(true),
+            required_capabilities: vec![],
+            confirmation_required: false,
+            support: Support::Supported,
+            metadata: herald::Metadata::default(),
+            resource: None,
+            secrets: herald::Secrets::default(),
+        },
+        Arc::new(UntilCancelled),
+    )
+    .unwrap();
+    open(&Arc::new(d), &Arc::new(MemoryOperationStore::default())).await
+}
+
+#[tokio::test]
+async fn a_running_operation_is_stopped_by_id_by_its_owner_alone() {
+    let runtime = waiting_runtime().await;
+    let Started::Running(operation) = runtime
+        .start(request("a", json!({})), "k".into(), live())
+        .await
+    else {
+        panic!("the operation is running");
+    };
+    // Another caller's cancel is the same answer as for an operation that does not exist, and stops nothing.
+    assert_eq!(runtime.cancel(&who("b"), &operation).await.unwrap(), None);
+    assert_eq!(
+        runtime
+            .cancel(&who("a"), &OperationId("nothing".into()))
+            .await
+            .unwrap(),
+        None
+    );
+    let view = runtime.get(&who("a"), &operation).await.unwrap().unwrap();
+    assert_eq!(view.state(), &OperationState::Accepted);
+
+    assert_eq!(
+        runtime.cancel(&who("a"), &operation).await.unwrap(),
+        Some(Cancelled::Requested)
+    );
+    // The handler decides what stopping means, and the operation finishes with what it reported.
+    let done = loop {
+        let view = runtime.get(&who("a"), &operation).await.unwrap().unwrap();
+        if matches!(view.state(), OperationState::Completed(_)) {
+            break view;
+        }
+        tokio::task::yield_now().await;
+    };
+    assert_eq!(
+        done.state(),
+        &OperationState::Completed(Outcome::Error(json!({"stopped": true})))
+    );
+    // Nothing is running now, so there is nothing to stop.
+    assert_eq!(
+        runtime.cancel(&who("a"), &operation).await.unwrap(),
+        Some(Cancelled::NotRunning)
+    );
+}
+
+#[tokio::test]
+async fn a_callers_own_cancellation_still_stops_a_submitted_operation() {
+    let runtime = waiting_runtime().await;
+    let (sender, cancellation) = cancellation();
+    let submitted = tokio::spawn({
+        let runtime = Arc::new(runtime);
+        async move {
+            runtime
+                .submit(request("a", json!({})), "k".into(), cancellation)
+                .await
+        }
+    });
+    tokio::task::yield_now().await;
+    sender.send(true).unwrap();
+    let submission = submitted.await.unwrap();
+    assert_eq!(
+        submission.result,
+        Ok(Outcome::Error(json!({"stopped": true})))
+    );
 }

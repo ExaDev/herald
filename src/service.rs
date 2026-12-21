@@ -4,7 +4,7 @@ use crate::{
     Cancellation, CapabilityId, DispatchError, Dispatcher, Kind, Metadata, Outcome, Request,
     Support,
     exposure::{Exposure, Surface},
-    runtime::{OperationEvent, OperationId, OperationView, Runtime, Started},
+    runtime::{Cancelled, OperationEvent, OperationId, OperationView, Runtime, Started},
     wire::{ErrorCode, WireError},
 };
 use serde::{Deserialize, Serialize};
@@ -513,6 +513,22 @@ impl Service {
             return Err(operation_not_found());
         }
         Ok(view)
+    }
+
+    /// Asks the handler of an operation the principal started to stop. It is cooperative: the handler decides what stopping means and the operation finishes with the outcome it reports, which the caller follows as for any other operation. An operation that is not running reports [`Cancelled::NotRunning`]. An unknown, another caller's or unexposed operation is the same `not_found` that reading it gives.
+    pub async fn cancel(
+        &self,
+        principal: &Principal,
+        surface: Surface,
+        id: &OperationId,
+    ) -> Result<Cancelled, WireError> {
+        // Exposure and authorisation are the read's.
+        self.operation(principal, surface, id).await?;
+        self.runtime
+            .cancel(principal, id)
+            .await
+            .map_err(store)?
+            .ok_or_else(operation_not_found)
     }
 
     /// Events from `cursor` onward, from the one read and authorisation that `operation` performs.
