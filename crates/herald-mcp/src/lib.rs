@@ -34,7 +34,9 @@ use rmcp::{
     ErrorData as McpError, ServerHandler,
     model::{
         CallToolRequestParams, CallToolResponse, CallToolResult, Implementation, InitializeResult,
-        ListToolsResult, PaginatedRequestParams, ServerCapabilities, Tool,
+        ListResourceTemplatesResult, ListToolsResult, PaginatedRequestParams,
+        ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, ResourceContents,
+        ResourceTemplate, ServerCapabilities, Tool,
     },
     service::{RequestContext, RoleServer},
 };
@@ -45,6 +47,56 @@ pub use rmcp;
 
 /// What a network handler says when it finds no caller: the boundary that names one is not installed.
 const MISSING_BOUNDARY: &str = "the boundary middleware is not installed";
+
+/// The scheme and prefix of a content resource's URI: `herald://content/{name}/{version}?input=<JSON>`.
+pub const CONTENT_URI: &str = "herald://content/";
+
+/// The most bytes a content resource may hold, since a resource is read whole into one message.
+pub const MAX_RESOURCE_BYTES: usize = 16 << 20;
+
+/// The capability and metadata a content resource's URI names.
+fn parse_content_uri(uri: &str) -> Option<(CapabilityId, Value)> {
+    let rest = uri.strip_prefix(CONTENT_URI)?;
+    let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
+    let (name, version) = path.rsplit_once('/')?;
+    let capability = capability_of(&format!("{name}.v{version}"))?;
+    let input = query
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("input="))
+        .map(|text| {
+            percent_encoding::percent_decode_str(text)
+                .decode_utf8()
+                .ok()
+                .and_then(|text| serde_json::from_str(&text).ok())
+        });
+    match input {
+        None => Some((capability, json!({}))),
+        Some(parsed) => Some((capability, parsed?)),
+    }
+}
+
+fn blob(uri: String, mime_type: String, bytes: &[u8]) -> ResourceContents {
+    use base64::Engine as _;
+    ResourceContents::BlobResourceContents {
+        uri,
+        mime_type: Some(mime_type),
+        blob: base64::engine::general_purpose::STANDARD.encode(bytes),
+        meta: None,
+    }
+}
+
+/// A typed error as the protocol's own: what a caller may not use is not found, as everywhere else.
+fn wire_to_mcp(error: WireError) -> McpError {
+    match error.code {
+        ErrorCode::NotFound | ErrorCode::Denied => {
+            McpError::resource_not_found(error.message, None)
+        }
+        ErrorCode::InvalidInput | ErrorCode::BadRequest | ErrorCode::TooLarge => {
+            McpError::invalid_params(error.message, None)
+        }
+        _ => McpError::internal_error(error.message, None),
+    }
+}
 
 /// The tool that reads an operation's state.
 pub const OPERATION_TOOL: &str = "herald.operation";
@@ -367,8 +419,110 @@ impl HeraldMcp {
 
 impl ServerHandler for HeraldMcp {
     fn get_info(&self) -> InitializeResult {
-        InitializeResult::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(Implementation::new("herald", env!("CARGO_PKG_VERSION")))
+        InitializeResult::new(
+            ServerCapabilities::builder()
+                .enable_tools()
+                .enable_resources()
+                .build(),
+        )
+        .with_server_info(Implementation::new("herald", env!("CARGO_PKG_VERSION")))
+    }
+
+    async fn list_resource_templates(
+        &self,
+        _: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ListResourceTemplatesResult, McpError> {
+        let Some(principal) = self.principal(&context) else {
+            return Err(McpError::internal_error(MISSING_BOUNDARY, None));
+        };
+        let templates = self
+            .service
+            .list(&principal, Surface::Mcp)
+            .await
+            .into_iter()
+            // Only what reads is a resource: a write or a removal has no URI to read.
+            .filter(|d| {
+                d.content
+                    .as_ref()
+                    .is_some_and(|spec| spec.verb == herald::content::ContentVerb::Read)
+            })
+            .map(|d| {
+                let mut template = ResourceTemplate::new(
+                    format!("{CONTENT_URI}{}/{}{{?input}}", d.id.name, d.id.version),
+                    tool_name(&d.id),
+                );
+                template.title = d.metadata.title.clone();
+                template.description = d.metadata.description.clone();
+                template
+            })
+            .collect();
+        Ok(ListResourceTemplatesResult::with_all_items(templates))
+    }
+
+    async fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResponse, McpError> {
+        let Some(principal) = self.principal(&context) else {
+            return Err(McpError::internal_error(MISSING_BOUNDARY, None));
+        };
+        let uri = request.uri;
+        let (capability, payload) = parse_content_uri(&uri)
+            .ok_or_else(|| McpError::invalid_params("not a content resource", None))?;
+        Service::check_bounds(&payload).map_err(wire_to_mcp)?;
+        let prepared = self
+            .service
+            .prepare(&principal, Surface::Mcp, &capability, payload, |_| {
+                Shape::Direct
+            })
+            .await
+            .map_err(wire_to_mcp)?;
+        if self.service.content_verb(&capability) != Some(herald::content::ContentVerb::Read) {
+            return Err(wire_to_mcp(WireError::new(
+                ErrorCode::NotFound,
+                "no such capability",
+            )));
+        }
+        let (cancellation, _stop) = cancellation_from(&context);
+        let download = self
+            .service
+            .read_content(
+                prepared,
+                herald::content::Precondition::default(),
+                cancellation,
+            )
+            .await
+            .map_err(wire_to_mcp)?;
+        let herald::content::Download::Body { meta, mut body } = download else {
+            return Err(McpError::internal_error("the source sent no content", None));
+        };
+        // A resource is read whole into one message, so its size is bounded.
+        let mut bytes = Vec::new();
+        while let Some(chunk) = body.recv().await {
+            let chunk = chunk.map_err(|_| McpError::internal_error("the source failed", None))?;
+            if bytes.len() + chunk.len() > MAX_RESOURCE_BYTES {
+                return Err(McpError::invalid_params(
+                    "the content is too large to read as a resource",
+                    None,
+                ));
+            }
+            bytes.extend(chunk);
+        }
+        let contents = match String::from_utf8(bytes) {
+            Ok(text) if meta.media_type.starts_with("text/") => {
+                ResourceContents::TextResourceContents {
+                    uri,
+                    mime_type: Some(meta.media_type),
+                    text,
+                    meta: None,
+                }
+            }
+            Ok(text) => blob(uri, meta.media_type, text.as_bytes()),
+            Err(error) => blob(uri, meta.media_type, error.as_bytes()),
+        };
+        Ok(ReadResourceResult::new(vec![contents]).into())
     }
 
     async fn list_tools(

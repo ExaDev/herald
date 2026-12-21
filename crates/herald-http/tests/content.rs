@@ -168,6 +168,7 @@ fn contract(name: &str, verb: ContentVerb, media_types: &[&str]) -> Contract {
 
 struct World {
     base: String,
+    service: Arc<herald::service::Service>,
     files: Arc<Files>,
     _server: tokio::task::JoinHandle<()>,
 }
@@ -190,11 +191,14 @@ async fn world(max_upload: Option<u64>) -> World {
     }
     let exposure = ["file.read", "file.write", "file.remove"]
         .into_iter()
-        .fold(Exposure::none(), |e, n| e.allow(Surface::Api, id(n)));
+        .fold(Exposure::none(), |e, n| {
+            e.allow(Surface::Api, id(n)).allow(Surface::Mcp, id(n))
+        });
     let service = service(Arc::new(d), exposure, max_upload).await;
     let (base, server) = serve(&service).await;
     World {
         base,
+        service,
         files,
         _server: server,
     }
@@ -447,4 +451,129 @@ async fn the_document_describes_each_content_route_by_its_verb() {
     );
     assert!(path("file.remove")["delete"]["responses"]["204"].is_object());
     assert!(document["paths"]["/v1/capabilities/file.read/1/call"].is_null());
+}
+
+async fn mcp(
+    w: &World,
+    identity: &str,
+) -> herald_mcp::rmcp::service::RunningService<herald_mcp::rmcp::service::RoleClient, ()> {
+    use herald_mcp::{HeraldMcp, rmcp::ServiceExt};
+    let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+    let handler = HeraldMcp::stdio(
+        w.service.clone(),
+        herald::service::Principal::new(identity).unwrap(),
+    );
+    tokio::spawn(async move {
+        let _ = handler.serve(server_io).await.unwrap().waiting().await;
+    });
+    ().serve(client_io).await.unwrap()
+}
+
+fn resource_uri(name: &str, path: &str) -> String {
+    let input = json!({"path": path}).to_string();
+    format!(
+        "herald://content/{name}/1?input={}",
+        input
+            .replace('"', "%22")
+            .replace('{', "%7B")
+            .replace('}', "%7D")
+    )
+}
+
+#[tokio::test]
+async fn mcp_offers_what_reads_as_a_resource_and_serves_text_and_binary() {
+    use herald_mcp::rmcp::model::{ReadResourceRequestParams, ResourceContents};
+    let w = world(None).await;
+    put(&w, "a.txt", "hello, resource", &[]).await;
+    let binary = authed(
+        Client::new().put(url(&w, "file.write", "b.bin")),
+        "alice-token",
+    )
+    .header("content-type", "application/octet-stream")
+    .body(vec![0xff_u8, 0xfe, 0x00])
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(binary.status(), 200);
+    let client = mcp(&w, "alice").await;
+
+    // Only the capability that reads is a resource, and content is not a tool.
+    let templates = client.list_all_resource_templates().await.unwrap();
+    assert_eq!(templates.len(), 1);
+    assert_eq!(
+        templates[0].uri_template,
+        "herald://content/file.read/1{?input}"
+    );
+    assert!(
+        client
+            .list_all_tools()
+            .await
+            .unwrap()
+            .iter()
+            .all(|t| !t.name.starts_with("file."))
+    );
+
+    let text = client
+        .read_resource(ReadResourceRequestParams::new(resource_uri(
+            "file.read",
+            "a.txt",
+        )))
+        .await
+        .unwrap();
+    assert!(matches!(
+        &text.contents[0],
+        ResourceContents::TextResourceContents { text, mime_type, .. }
+            if text == "hello, resource" && mime_type.as_deref() == Some("text/plain")
+    ));
+    let blob = client
+        .read_resource(ReadResourceRequestParams::new(resource_uri(
+            "file.read",
+            "b.bin",
+        )))
+        .await
+        .unwrap();
+    assert!(matches!(
+        &blob.contents[0],
+        ResourceContents::BlobResourceContents { blob, .. } if blob == "//4A"
+    ));
+}
+
+#[tokio::test]
+async fn mcp_refuses_a_resource_the_caller_may_not_read_or_that_does_not_read() {
+    use herald_mcp::rmcp::model::ReadResourceRequestParams;
+    let w = world(None).await;
+    put(&w, "a.txt", "x", &[]).await;
+    let stranger = mcp(&w, "bob").await;
+    let denied = stranger
+        .read_resource(ReadResourceRequestParams::new(resource_uri(
+            "file.read",
+            "a.txt",
+        )))
+        .await
+        .unwrap_err();
+    let unknown = stranger
+        .read_resource(ReadResourceRequestParams::new(resource_uri(
+            "file.nothing",
+            "a.txt",
+        )))
+        .await
+        .unwrap_err();
+    assert_eq!(format!("{denied}"), format!("{unknown}"));
+    let owner = mcp(&w, "alice").await;
+    // A capability that writes is not a resource, and neither is a URI that is not ours.
+    assert!(
+        owner
+            .read_resource(ReadResourceRequestParams::new(resource_uri(
+                "file.write",
+                "a.txt"
+            )))
+            .await
+            .is_err()
+    );
+    assert!(
+        owner
+            .read_resource(ReadResourceRequestParams::new("https://example.test/a"))
+            .await
+            .is_err()
+    );
 }
