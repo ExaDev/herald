@@ -83,6 +83,7 @@ fn contract(name: &str, kind: Kind) -> Contract {
         confirmation_required: false,
         support: Support::Supported,
         metadata: Metadata::default(),
+        resource: None,
     }
 }
 
@@ -93,6 +94,7 @@ fn request(name: &str, identity: &str, input: Value) -> Request {
         input,
         confirmed: false,
         context: None,
+        resource: herald::Resource::Unscoped,
     }
 }
 

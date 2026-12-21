@@ -107,6 +107,7 @@ fn dispatcher(ports: &Arc<Ports>, calls: &Arc<AtomicUsize>, stall: bool) -> Arc<
             confirmation_required: false,
             support: Support::Supported,
             metadata: herald::Metadata::default(),
+            resource: None,
         },
         Arc::new(Mutation {
             calls: calls.clone(),
@@ -123,6 +124,7 @@ fn request(identity: &str, input: serde_json::Value) -> Request {
         input,
         confirmed: false,
         context: None,
+        resource: herald::Resource::Unscoped,
     }
 }
 async fn open(d: &Arc<Dispatcher>, store: &Arc<MemoryOperationStore>) -> Runtime {
@@ -321,6 +323,7 @@ async fn dropping_the_caller_does_not_abandon_the_operation() {
             confirmation_required: false,
             support: Support::Supported,
             metadata: herald::Metadata::default(),
+            resource: None,
         },
         Arc::new(Gated {
             calls: calls.clone(),
@@ -414,6 +417,7 @@ async fn a_panicking_handler_is_recorded_as_interrupted_not_left_accepted() {
             confirmation_required: false,
             support: Support::Supported,
             metadata: herald::Metadata::default(),
+            resource: None,
         },
         Arc::new(Panicking),
     )
@@ -690,6 +694,7 @@ async fn a_response_that_violates_its_contract_is_recorded_as_unknown_not_left_a
             confirmation_required: false,
             support: Support::Supported,
             metadata: herald::Metadata::default(),
+            resource: None,
         },
         Arc::new(Violating),
     )
@@ -737,6 +742,7 @@ fn dispatcher_with(
             confirmation_required: false,
             support: Support::Supported,
             metadata: herald::Metadata::default(),
+            resource: None,
         },
         handler,
     )
@@ -1178,6 +1184,7 @@ async fn a_confirmation_claimed_in_an_envelope_is_not_taken_from_the_wire() {
             confirmation_required: true,
             support: Support::Supported,
             metadata: herald::Metadata::default(),
+            resource: None,
         },
         Arc::new(Mutation {
             calls: Arc::new(AtomicUsize::new(0)),
@@ -1405,6 +1412,7 @@ async fn a_ceiling_reached_before_the_record_is_reserved_reports_that_nothing_ra
             confirmation_required: false,
             support: Support::Supported,
             metadata: herald::Metadata::default(),
+            resource: None,
         },
         Arc::new(Mutation {
             calls: calls.clone(),

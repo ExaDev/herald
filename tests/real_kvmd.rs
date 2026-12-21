@@ -268,6 +268,7 @@ fn contract(name: &str, kind: Kind, confirmation: bool, support: Support) -> Con
         confirmation_required: confirmation,
         support,
         metadata: herald::Metadata::default(),
+        resource: None,
     }
 }
 fn request(name: &str) -> Request {
@@ -277,6 +278,7 @@ fn request(name: &str) -> Request {
         input: json!({}),
         confirmed: false,
         context: None,
+        resource: herald::Resource::Unscoped,
     }
 }
 fn support_of(c: Capability) -> Support {
@@ -531,6 +533,7 @@ fn request_v(version: u32, input: Value) -> Request {
         input,
         confirmed: false,
         context: None,
+        resource: herald::Resource::Unscoped,
     }
 }
 

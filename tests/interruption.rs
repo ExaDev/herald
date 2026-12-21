@@ -79,6 +79,7 @@ async fn detached_operation_finishes_after_caller_drops_handle() {
                 confirmation_required: false,
                 support: Support::Supported,
                 metadata: herald::Metadata::default(),
+                resource: None,
             },
             Arc::new(Completion(tokio::sync::Mutex::new(Some(rx)))),
         )
@@ -91,6 +92,7 @@ async fn detached_operation_finishes_after_caller_drops_handle() {
             input: json!(null),
             confirmed: false,
             context: None,
+            resource: herald::Resource::Unscoped,
         },
         signal,
     );
@@ -130,6 +132,7 @@ async fn dropping_a_started_handler_reports_unknown_outcome() {
                 confirmation_required: false,
                 support: Support::Supported,
                 metadata: herald::Metadata::default(),
+                resource: None,
             },
             ports.clone(),
         )
@@ -142,6 +145,7 @@ async fn dropping_a_started_handler_reports_unknown_outcome() {
             input: json!(null),
             confirmed: false,
             context: None,
+            resource: herald::Resource::Unscoped,
         },
         signal,
     ));

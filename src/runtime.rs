@@ -861,6 +861,7 @@ impl Runtime {
             input: record.input.clone(),
             confirmed: false,
             context: principal.context().cloned(),
+            resource: crate::Resource::Unscoped,
         };
         Ok(self
             .dispatcher

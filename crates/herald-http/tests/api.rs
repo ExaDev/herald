@@ -147,6 +147,7 @@ fn contract(name: &str, kind: Kind) -> Contract {
         confirmation_required: false,
         support: Support::Supported,
         metadata: herald::Metadata::default(),
+        resource: None,
     }
 }
 

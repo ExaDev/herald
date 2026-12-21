@@ -57,6 +57,20 @@ pub struct Metadata {
     pub idempotent: bool,
 }
 
+/// Which resource a request is for, as its contract declares it. The dispatcher sets it before every product port runs and replaces whatever a caller put there, so a port can rely on it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Resource {
+    /// The contract names no resource field, so the capability is decided on the caller and the capability alone.
+    #[default]
+    Unscoped,
+    /// The value of the input field the contract names.
+    Named(Value),
+    /// The contract names a field and the input has none there. An authoriser normally refuses it; validation would refuse the input anyway.
+    Unresolved,
+    /// A caller asking which capabilities it could use on some resource, as a listing does, with no input to resolve. No capability runs for such a request.
+    Any,
+}
+
 /// Schemas and presentation-independent semantics supplied by the product.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct Contract {
@@ -70,6 +84,9 @@ pub struct Contract {
     pub confirmation_required: bool,
     pub support: Support,
     pub metadata: Metadata,
+    /// An RFC 6901 JSON pointer to the input field that names the resource the call acts on (for example `/folder`), so the product's ports receive it resolved as [`Request::resource`] instead of each reading the input. `None` for a capability that is not scoped to a resource.
+    #[serde(default)]
+    pub resource: Option<String>,
 }
 
 /// Product data an authenticator attaches to a request, such as a verified token chain. It is opaque to Herald and is never read from the wire: a deserialised [`Request`] has none, and nothing a caller sends can set it. A product's ports read it back with [`Context::get`].
@@ -115,6 +132,10 @@ pub struct Request {
     #[serde(skip)]
     #[schemars(skip)]
     pub context: Option<Context>,
+    /// The resource the contract's declared field names in `input`, set by the dispatcher.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub resource: Resource,
 }
 
 /// A product error, including an explicitly unknown mutation outcome.
@@ -154,6 +175,8 @@ pub enum DispatchError {
     KeyConflict,
     /// The operation store failed before the handler started, so nothing ran.
     Store(String),
+    /// The audit record could not be written, so nothing ran.
+    Audit(String),
     /// The runtime is running as many operations as it is limited to, or the caller already stores as many records as its store allows, so nothing was stored or run.
     Unavailable,
     /// A query ran past the runtime's ceiling and was stopped. A query has no side effects, so nothing is unknown.
@@ -205,6 +228,30 @@ impl Cancellation {
 /// Product-provided confirmation verification. A caller-supplied claim is not itself proof of consent.
 pub trait Confirmer: Send + Sync {
     fn confirm<'a>(&'a self, request: &'a Request, contract: &'a Contract) -> PortFuture<'a, bool>;
+}
+
+/// What the dispatcher decided about a request, for [`Auditor::record`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Decision {
+    /// Every check passed and the handler is about to be admitted.
+    Allowed,
+    /// The authoriser refused the request.
+    Denied,
+}
+
+/// An audit record could not be written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuditError(pub String);
+
+/// Product-owned write-ahead record of decisions. It runs before a handler can have any effect, so a request is on record before its effect exists. If it fails, nothing runs: the request fails with [`DispatchError::Audit`] and, for an operation, no record of it is made, so a retry is safe. [`Observer`] only reports after the fact and cannot do this.
+pub trait Auditor: Send + Sync {
+    /// Called once for a refusal (as soon as the authoriser refuses) and once for an admission (after authorisation, support, confirmation and input validation, and before an operation's key is reserved or the handler starts). An idempotent replay is audited like any other delivery, since it too was authorised afresh.
+    fn record<'a>(
+        &'a self,
+        request: &'a Request,
+        contract: &'a Contract,
+        decision: Decision,
+    ) -> PortFuture<'a, Result<(), AuditError>>;
 }
 
 /// Product-provided authorisation for registered contracts. Adapters must apply exposure policy before forwarding requests or revealing lookup errors; this port alone does not conceal whether an identifier is registered.
@@ -390,6 +437,26 @@ impl Drop for SubscriptionInFlight<'_> {
     }
 }
 
+/// The request as the product's ports must see it: with the resource its contract declares resolved from the input, and nothing a caller put in [`Request::resource`] kept.
+fn resolved<'r>(request: &'r Request, contract: &Contract) -> std::borrow::Cow<'r, Request> {
+    let resource = match &contract.resource {
+        None => Resource::Unscoped,
+        Some(pointer) => request
+            .input
+            .pointer(pointer)
+            .cloned()
+            .map_or(Resource::Unresolved, Resource::Named),
+    };
+    if request.resource == resource {
+        std::borrow::Cow::Borrowed(request)
+    } else {
+        std::borrow::Cow::Owned(Request {
+            resource,
+            ..request.clone()
+        })
+    }
+}
+
 struct Entry {
     contract: Contract,
     handler: Option<Arc<dyn Handler>>,
@@ -407,6 +474,7 @@ pub struct Dispatcher {
     confirmer: Arc<dyn Confirmer>,
     clock: Arc<dyn Clock>,
     observer: Arc<dyn Observer>,
+    auditor: Option<Arc<dyn Auditor>>,
 }
 
 impl Dispatcher {
@@ -423,7 +491,15 @@ impl Dispatcher {
             confirmer,
             clock,
             observer,
+            auditor: None,
         }
+    }
+
+    /// Records every decision through `auditor` before it can take effect. Without one, decisions are only reported to the [`Observer`].
+    #[must_use]
+    pub fn with_auditor(mut self, auditor: Arc<dyn Auditor>) -> Self {
+        self.auditor = Some(auditor);
+        self
     }
 
     /// Registers a capability. Invalid schemas and duplicate identifiers are rejected.
@@ -457,6 +533,13 @@ impl Dispatcher {
         subscription: Option<Arc<dyn SubscriptionHandler>>,
     ) -> Result<(), DispatchError> {
         validate_name(&contract.id.name)?;
+        if let Some(pointer) = &contract.resource
+            && !(pointer.is_empty() || pointer.starts_with('/'))
+        {
+            return Err(DispatchError::InvalidSchema(format!(
+                "the resource field {pointer:?} is not a JSON pointer"
+            )));
+        }
         if self.entries.contains_key(&contract.id) {
             return Err(DispatchError::DuplicateCapability);
         }
@@ -484,24 +567,57 @@ impl Dispatcher {
         Ok(())
     }
 
-    /// Whether the product's authoriser admits `request` for its registered capability. It checks nothing else.
+    /// Whether the product's authoriser admits `request` for its registered capability, with the resource its contract declares resolved from the input. It checks nothing else.
     pub async fn authorise(&self, request: &Request) -> bool {
         match self.entries.get(&request.capability) {
-            Some(entry) => self.authorizer.authorize(request, &entry.contract).await,
+            Some(entry) => {
+                let request = resolved(request, &entry.contract);
+                self.authorizer.authorize(&request, &entry.contract).await
+            }
             None => false,
         }
     }
 
-    /// As [`Dispatcher::authorise`], and reports a refusal to the observer as `Denied`, the same record in-process dispatch leaves, so a remote caller's denied calls are audited too. Reading an operation, or listing capabilities, authorises through the unaudited path and leaves no such record. An unknown capability is not reported: there is no contract to deny.
+    /// Whether the authoriser would admit the request's caller for the capability on some resource, as a listing asks. The request's input is ignored and the authoriser sees [`Resource::Any`]. Nothing runs for such a request, and it is never audited.
+    pub async fn authorise_any(&self, request: &Request) -> bool {
+        match self.entries.get(&request.capability) {
+            Some(entry) => {
+                let mut request = request.clone();
+                request.resource = Resource::Any;
+                self.authorizer.authorize(&request, &entry.contract).await
+            }
+            None => false,
+        }
+    }
+
+    /// As [`Dispatcher::authorise`], and records a refusal through the auditor and reports it to the observer as `Denied`, the same record in-process dispatch leaves, so a remote caller's denied calls are audited too. If the refusal cannot be recorded the audit failure is returned instead. Reading an operation, or listing capabilities, authorises through the unaudited path and leaves no such record. An unknown capability is not reported: there is no contract to deny.
     pub async fn authorise_audited(&self, request: &Request) -> Result<(), DispatchError> {
         if self.authorise(request).await {
             return Ok(());
         }
-        if self.entries.contains_key(&request.capability) {
+        if let Some(entry) = self.entries.get(&request.capability) {
+            let request = resolved(request, &entry.contract);
+            self.audit(&request, &entry.contract, Decision::Denied)
+                .await?;
             self.observer
-                .finished(request, self.clock.now(), &Err(DispatchError::Denied));
+                .finished(&request, self.clock.now(), &Err(DispatchError::Denied));
         }
         Err(DispatchError::Denied)
+    }
+
+    async fn audit(
+        &self,
+        request: &Request,
+        contract: &Contract,
+        decision: Decision,
+    ) -> Result<(), DispatchError> {
+        match &self.auditor {
+            None => Ok(()),
+            Some(auditor) => auditor
+                .record(request, contract, decision)
+                .await
+                .map_err(|e| DispatchError::Audit(e.0)),
+        }
     }
 
     /// Returns registered contracts. Exposure policy must be applied by the caller.
@@ -554,7 +670,10 @@ impl Dispatcher {
             .entries
             .get(&request.capability)
             .ok_or(DispatchError::NotFound)?;
+        let request = &*resolved(request, &entry.contract);
         if !self.authorizer.authorize(request, &entry.contract).await {
+            self.audit(request, &entry.contract, Decision::Denied)
+                .await?;
             return Err(DispatchError::Denied);
         }
         let handler = entry
@@ -578,6 +697,8 @@ impl Dispatcher {
         if cancellation.is_cancelled() {
             return Err(DispatchError::CancelledBeforeDispatch);
         }
+        self.audit(request, &entry.contract, Decision::Allowed)
+            .await?;
         in_flight.started = true;
         let result = handler.subscribe(request, cancellation).await;
         let receiver = match result {
@@ -650,7 +771,10 @@ impl Dispatcher {
             .entries
             .get(&request.capability)
             .ok_or(DispatchError::NotFound)?;
+        let request = &*resolved(request, &entry.contract);
         if !self.authorizer.authorize(request, &entry.contract).await {
+            self.audit(request, &entry.contract, Decision::Denied)
+                .await?;
             return Err(DispatchError::Denied);
         }
         match entry.contract.support {
@@ -674,6 +798,9 @@ impl Dispatcher {
             .handler
             .as_ref()
             .ok_or(DispatchError::WrongCapabilityKind)?;
+        // The record is made before the gate reserves the operation, so a failed write leaves nothing behind and a retry is safe.
+        self.audit(request, &entry.contract, Decision::Allowed)
+            .await?;
         match gate.admit(request).await {
             Admission::Proceed => {}
             Admission::Replay(outcome) => return Ok(outcome),
