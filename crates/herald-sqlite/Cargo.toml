@@ -1,0 +1,18 @@
+[package]
+name = "herald-sqlite"
+version = "0.1.1"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "A durable SQLite operation store for Herald's runtime, with a per-caller quota, retention and single ownership by file lock"
+
+[dependencies]
+herald = { path = "../.." }
+rusqlite = { version = "0.41.1", features = ["bundled"] }
+serde = "1.0.230"
+serde_json = "1"
+
+[dev-dependencies]
+rusqlite = { version = "0.41.1", features = ["bundled"] }
+tempfile = "3.27.0"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
