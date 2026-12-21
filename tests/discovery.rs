@@ -75,6 +75,7 @@ async fn subscription_events_are_validated() {
                 confirmation_required: false,
                 support: Support::Supported,
                 metadata: herald::Metadata::default(),
+                resource: None,
             },
             ports,
         )
@@ -86,6 +87,7 @@ async fn subscription_events_are_validated() {
         input: json!(null),
         confirmed: false,
         context: None,
+        resource: herald::Resource::Unscoped,
     };
     let mut subscription = dispatcher.subscribe(request, signal).await.unwrap();
     assert_eq!(subscription.recv().await, Some(Ok(json!(1))));
@@ -137,6 +139,7 @@ async fn discovery_preserves_support_and_denies_unavailable_operations() {
                     confirmation_required: false,
                     support,
                     metadata: herald::Metadata::default(),
+                    resource: None,
                 },
                 ports.clone(),
             )
@@ -169,6 +172,7 @@ async fn discovery_preserves_support_and_denies_unavailable_operations() {
             input: json!(null),
             confirmed: false,
             context: None,
+            resource: herald::Resource::Unscoped,
         };
         assert_eq!(dispatcher.dispatch(request, signal).await, expected);
     }

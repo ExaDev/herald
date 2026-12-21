@@ -75,6 +75,7 @@ fn contract(
         confirmation_required,
         support: Support::Supported,
         metadata: herald::Metadata::default(),
+        resource: None,
     }
 }
 fn request(name: &str, version: u32, input: Value) -> Request {
@@ -87,6 +88,7 @@ fn request(name: &str, version: u32, input: Value) -> Request {
         input,
         confirmed: true,
         context: None,
+        resource: herald::Resource::Unscoped,
     }
 }
 #[tokio::test]

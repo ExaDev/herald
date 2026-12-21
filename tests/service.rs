@@ -105,6 +105,7 @@ fn contract(name: &str, kind: Kind, confirmation: bool) -> Contract {
         confirmation_required: confirmation,
         support: Support::Supported,
         metadata: herald::Metadata::default(),
+        resource: None,
     }
 }
 fn who(name: &str) -> Principal {
@@ -2226,6 +2227,7 @@ async fn the_authenticators_context_reaches_the_authoriser_and_the_wire_cannot_s
             confirmation_required: false,
             support: Support::Supported,
             metadata: herald::Metadata::default(),
+            resource: None,
         },
         Arc::new(Echo),
     )

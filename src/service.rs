@@ -272,7 +272,7 @@ impl Service {
                 continue;
             }
             let probe = self.request(principal, &contract.id, Value::Null);
-            if !self.dispatcher.authorise(&probe).await {
+            if !self.dispatcher.authorise_any(&probe).await {
                 continue;
             }
             listed.push(Descriptor {
@@ -363,6 +363,7 @@ impl Service {
             // A caller's claim of consent is never taken from the wire: the product's confirmer decides.
             confirmed: false,
             context: prepared.principal.context().cloned(),
+            resource: crate::Resource::Unscoped,
         };
         let start = match (mode, prepared.kind.clone()) {
             (Mode::Start, Kind::Operation) => true,
@@ -506,6 +507,7 @@ impl Service {
             // A caller's claim of consent is never taken from the wire: the product's confirmer decides.
             confirmed: false,
             context: principal.context().cloned(),
+            resource: crate::Resource::Unscoped,
         }
     }
 

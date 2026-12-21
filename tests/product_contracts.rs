@@ -173,6 +173,7 @@ fn contract(name: &str) -> Contract {
         confirmation_required: true,
         support: Support::Supported,
         metadata: herald::Metadata::default(),
+        resource: None,
     }
 }
 #[tokio::test]
@@ -189,6 +190,7 @@ async fn pinned_kvm_device_status_is_read_through_dispatch() {
         input: json!({}),
         confirmed: false,
         context: None,
+        resource: herald::Resource::Unscoped,
     };
     dispatcher
         .register(spec, Arc::new(DeviceRead(device.clone())))
@@ -214,6 +216,7 @@ async fn pinned_kvm_device_preserves_ambiguous_control_without_retry() {
         input: json!({}),
         confirmed: true,
         context: None,
+        resource: herald::Resource::Unscoped,
     };
     dispatcher
         .register(spec, Arc::new(DeviceAdapter(device.clone())))
@@ -241,6 +244,7 @@ async fn cancelling_an_in_flight_kvm_control_reports_unknown_without_retry() {
         input: json!({}),
         confirmed: true,
         context: None,
+        resource: herald::Resource::Unscoped,
     };
     dispatcher
         .register(spec, Arc::new(CancellableControl(device.clone())))

@@ -75,6 +75,7 @@ async fn source_open_failure_is_returned_and_audited() {
                 confirmation_required: false,
                 support: Support::Supported,
                 metadata: herald::Metadata::default(),
+                resource: None,
             },
             Arc::new(FailedSource),
         )
@@ -88,6 +89,7 @@ async fn source_open_failure_is_returned_and_audited() {
                 input: json!(null),
                 confirmed: false,
                 context: None,
+                resource: herald::Resource::Unscoped,
             },
             signal,
         )
@@ -127,6 +129,7 @@ async fn interrupted_authorisation_is_audited_before_handler_start() {
                 confirmation_required: false,
                 support: Support::Supported,
                 metadata: herald::Metadata::default(),
+                resource: None,
             },
             ports.clone(),
         )
@@ -139,6 +142,7 @@ async fn interrupted_authorisation_is_audited_before_handler_start() {
             input: json!(null),
             confirmed: false,
             context: None,
+            resource: herald::Resource::Unscoped,
         },
         signal,
     ));
@@ -172,6 +176,7 @@ async fn interrupted_subscription_setup_is_audited_as_unknown() {
                 confirmation_required: false,
                 support: Support::Supported,
                 metadata: herald::Metadata::default(),
+                resource: None,
             },
             ports.clone(),
         )
@@ -184,6 +189,7 @@ async fn interrupted_subscription_setup_is_audited_as_unknown() {
             input: json!(null),
             confirmed: false,
             context: None,
+            resource: herald::Resource::Unscoped,
         },
         signal,
     ));

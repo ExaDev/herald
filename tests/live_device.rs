@@ -117,6 +117,7 @@ async fn herald_reads_status_and_discovery_from_a_physical_device() {
                 confirmation_required: false,
                 support: support(found.status),
                 metadata: herald::Metadata::default(),
+                resource: None,
             },
             Arc::new(ReadStatus(device)),
         )
@@ -130,6 +131,7 @@ async fn herald_reads_status_and_discovery_from_a_physical_device() {
                 input: json!({}),
                 confirmed: false,
                 context: None,
+                resource: herald::Resource::Unscoped,
             },
             signal,
         )

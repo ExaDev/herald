@@ -302,6 +302,7 @@ fn dispatcher(calls: &Arc<AtomicUsize>, stall: bool) -> Arc<Dispatcher> {
             confirmation_required: false,
             support: Support::Supported,
             metadata: herald::Metadata::default(),
+            resource: None,
         },
         Arc::new(Work {
             calls: calls.clone(),
@@ -321,6 +322,7 @@ fn request(input: Value) -> Request {
         input,
         confirmed: false,
         context: None,
+        resource: herald::Resource::Unscoped,
     }
 }
 fn live() -> Cancellation {
