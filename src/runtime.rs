@@ -1091,7 +1091,7 @@ mod tests {
         // The read runs on its own task, so the timer below can fire even if the read never yields.
         let reading = tokio::spawn({
             let (runtime, id) = (runtime.clone(), id.clone());
-            async move { runtime.get("anyone", &id).await }
+            async move { runtime.get(&Principal::new("anyone").unwrap(), &id).await }
         });
         let read = tokio::time::timeout(std::time::Duration::from_secs(30), reading)
             .await
