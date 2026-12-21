@@ -12,6 +12,8 @@ pub enum Surface {
     Api,
     Cli,
     Tui,
+    /// A product's own authenticated channel to its peers, served by [`crate::frames::Session`].
+    Peer,
 }
 
 /// An explicit allow-list of capabilities per surface.
