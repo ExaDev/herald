@@ -116,6 +116,13 @@ impl From<&DispatchError> for WireError {
                 (ErrorCode::ConfirmationRequired, "confirmation is required")
             }
             // The message names the caller's own input against the published schema, so it is safe to return.
+            D::ConfirmationChallenged(challenge) => {
+                return Self {
+                    code: ErrorCode::ConfirmationRequired,
+                    message: "confirmation is required".into(),
+                    detail: Some(serde_json::json!({"challenge": challenge})),
+                };
+            }
             D::InvalidInput(detail) => {
                 return Self {
                     code: ErrorCode::InvalidInput,

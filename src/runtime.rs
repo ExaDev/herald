@@ -652,7 +652,7 @@ impl Runtime {
             id: id.clone(),
             scope,
             key,
-            digest: digest(&request.capability, &stored_input),
+            digest: crate::digest::payload_digest(&request.capability, &stored_input),
             capability: request.capability.clone(),
             input: stored_input,
             events: vec![OperationEvent {
@@ -868,6 +868,7 @@ impl Runtime {
             identity: identity.to_owned(),
             input: record.input.clone(),
             confirmed: false,
+            confirmation: None,
             context: principal.context().cloned(),
             resource: crate::Resource::Unscoped,
         };
@@ -1009,50 +1010,7 @@ fn operation_id(scope: &str, key: &str) -> OperationId {
     hasher.update((scope.len() as u64).to_be_bytes());
     hasher.update(scope.as_bytes());
     hasher.update(key.as_bytes());
-    OperationId(format!("op-{}", hex(&hasher.finalize())))
-}
-
-/// Hashes the capability and input as canonical text: object keys sorted, no whitespace. A number is written as `serde_json` writes it once parsed, so an integer and a float are different payloads (`1` and `1.0`) and a float's spelling is normalised (`1e5` and `100000.0` are the same).
-fn digest(capability: &CapabilityId, input: &Value) -> String {
-    let mut text = String::new();
-    canonical(&json!(capability), &mut text);
-    text.push('|');
-    canonical(input, &mut text);
-    hex(&Sha256::digest(text.as_bytes()))
-}
-
-fn canonical(value: &Value, out: &mut String) {
-    match value {
-        Value::Object(map) => {
-            let mut keys: Vec<_> = map.keys().collect();
-            keys.sort();
-            out.push('{');
-            for (i, key) in keys.into_iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                out.push_str(&Value::String(key.clone()).to_string());
-                out.push(':');
-                canonical(&map[key], out);
-            }
-            out.push('}');
-        }
-        Value::Array(items) => {
-            out.push('[');
-            for (i, item) in items.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                canonical(item, out);
-            }
-            out.push(']');
-        }
-        other => out.push_str(&other.to_string()),
-    }
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    OperationId(format!("op-{}", crate::digest::hex(&hasher.finalize())))
 }
 
 #[cfg(test)]

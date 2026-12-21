@@ -87,6 +87,7 @@ async fn subscription_events_are_validated() {
         identity: "test".into(),
         input: json!(null),
         confirmed: false,
+        confirmation: None,
         context: None,
         resource: herald::Resource::Unscoped,
     };
@@ -173,6 +174,7 @@ async fn discovery_preserves_support_and_denies_unavailable_operations() {
             identity: "test".into(),
             input: json!(null),
             confirmed: false,
+            confirmation: None,
             context: None,
             resource: herald::Resource::Unscoped,
         };

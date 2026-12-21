@@ -108,6 +108,7 @@ fn request(password: &str) -> Request {
         identity: "alice".into(),
         input: json!({"name": "ci", "credentials": {"user": "u", "password": password}}),
         confirmed: false,
+        confirmation: None,
         context: None,
         resource: Resource::Unscoped,
     }

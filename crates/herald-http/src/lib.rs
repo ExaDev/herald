@@ -404,6 +404,10 @@ pub fn document(descriptors: &[Descriptor], security: &Value) -> Value {
             properties["idempotency_key"] = json!({"type": "string",
                 "description": format!("Optional. A query is not recorded, so a key does nothing, but one longer than {MAX_KEY_BYTES} bytes is refused.")});
         }
+        if is_operation && d.confirmation_required {
+            properties["confirmation"] = json!({"type": "string", "maxLength": herald::service::MAX_CONFIRMATION_BYTES,
+                "description": "The challenge from a `confirmation_required` response, presented to confirm this exact request."});
+        }
         let body = json!({
             "required": true,
             "content": {"application/json": {"schema": {

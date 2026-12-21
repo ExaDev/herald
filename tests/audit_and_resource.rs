@@ -142,6 +142,7 @@ fn request(capability: &str, input: Value) -> Request {
         identity: "alice".into(),
         input,
         confirmed: false,
+        confirmation: None,
         context: None,
         resource: Resource::Unscoped,
     }

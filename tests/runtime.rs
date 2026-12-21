@@ -124,6 +124,7 @@ fn request(identity: &str, input: serde_json::Value) -> Request {
         identity: identity.into(),
         input,
         confirmed: false,
+        confirmation: None,
         context: None,
         resource: herald::Resource::Unscoped,
     }

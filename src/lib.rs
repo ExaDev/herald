@@ -8,8 +8,10 @@ use serde_json::{Value, json};
 use std::{collections::BTreeMap, future::Future, pin::Pin, sync::Arc};
 use tokio::sync::{mpsc, watch};
 
+pub mod confirmation;
 #[cfg(feature = "runtime")]
 pub mod contract_schema;
+pub mod digest;
 pub mod exposure;
 #[cfg(feature = "runtime")]
 pub mod runtime;
@@ -151,6 +153,9 @@ pub struct Request {
     pub input: Value,
     /// Whether the transport claims the caller consented. The service never sets it from the wire (it is always false there), so a product's [`Confirmer`] is the only authority on consent. The confirmer runs before an idempotent replay is served, so replaying a completed operation that requires confirmation asks the confirmer again and must be answerable more than once.
     pub confirmed: bool,
+    /// The confirmation challenge the client presented, if any. A claim, never proof: the product's [`Confirmer`] verifies it, and a request that carries a wrong or expired one is simply challenged again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmation: Option<String>,
     /// What the authenticator attached for the product's ports, or `None` for a request that came from a caller with nothing to attach. It is neither read from nor written to the wire.
     #[serde(skip)]
     #[schemars(skip)]
@@ -181,6 +186,8 @@ pub enum DispatchError {
     Unsupported,
     SupportUnknown,
     ConfirmationRequired,
+    /// As [`DispatchError::ConfirmationRequired`], with the challenge the client must present to confirm this request.
+    ConfirmationChallenged(String),
     InvalidInput(String),
     /// The handler ran, but its response violated the contract. The operation may have taken effect and must not be retried automatically.
     InvalidOutput(String),
@@ -251,6 +258,15 @@ impl Cancellation {
 /// Product-provided confirmation verification. A caller-supplied claim is not itself proof of consent.
 pub trait Confirmer: Send + Sync {
     fn confirm<'a>(&'a self, request: &'a Request, contract: &'a Contract) -> PortFuture<'a, bool>;
+
+    /// A challenge the client must present as [`Request::confirmation`] to confirm this exact request, issued when `confirm` has just refused it. `None` for a product whose confirmation does not travel with the request (a prompt on the caller's own terminal), in which case the refusal is a plain [`DispatchError::ConfirmationRequired`]. Over a network the challenge must be bound to the caller, the capability and the input, so that a client cannot confirm one request and run another; see [`confirmation::Challenges`].
+    fn challenge<'a>(
+        &'a self,
+        _request: &'a Request,
+        _contract: &'a Contract,
+    ) -> PortFuture<'a, Option<String>> {
+        Box::pin(async { None })
+    }
 }
 
 /// What the dispatcher decided about a request, for [`Auditor::record`].
@@ -640,6 +656,13 @@ impl Dispatcher {
         Err(DispatchError::Denied)
     }
 
+    async fn confirmation_refusal(&self, request: &Request, contract: &Contract) -> DispatchError {
+        match self.confirmer.challenge(request, contract).await {
+            Some(challenge) => DispatchError::ConfirmationChallenged(challenge),
+            None => DispatchError::ConfirmationRequired,
+        }
+    }
+
     async fn audit(
         &self,
         request: &Request,
@@ -728,7 +751,7 @@ impl Dispatcher {
         if entry.contract.confirmation_required
             && !self.confirmer.confirm(request, &entry.contract).await
         {
-            return Err(DispatchError::ConfirmationRequired);
+            return Err(self.confirmation_refusal(request, &entry.contract).await);
         }
         entry
             .input
@@ -825,7 +848,7 @@ impl Dispatcher {
         if entry.contract.confirmation_required
             && !self.confirmer.confirm(request, &entry.contract).await
         {
-            return Err(DispatchError::ConfirmationRequired);
+            return Err(self.confirmation_refusal(request, &entry.contract).await);
         }
         entry
             .input
