@@ -1671,3 +1671,112 @@ fn store_bounds_that_allow_no_record_or_no_retention_cannot_be_built() {
     assert!(StoreBounds::new(1, 0).is_err());
     assert!(StoreBounds::new(1, 1).is_ok());
 }
+
+/// Reports two notes, then waits to be released, so a test reads the operation while it is still running.
+struct Steps {
+    reached: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+}
+impl Handler for Steps {
+    fn invoke<'a>(&'a self, _: &'a Request, cancellation: Cancellation) -> PortFuture<'a, Outcome> {
+        Box::pin(async move {
+            cancellation.progress(json!({"done": 1}));
+            cancellation.progress(json!({"done": 2}));
+            self.reached.notify_one();
+            self.release.notified().await;
+            Outcome::Success(json!({}))
+        })
+    }
+}
+
+fn notes(events: &[OperationEvent]) -> Vec<serde_json::Value> {
+    events
+        .iter()
+        .filter_map(|event| match &event.state {
+            OperationState::Progress(note) => Some(note.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_handlers_progress_notes_are_events_in_order_and_do_not_change_the_state() {
+    let ports = Ports::allowing();
+    let (reached, release) = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    let mut d = Dispatcher::new(ports.clone(), ports.clone(), ports.clone(), ports.clone());
+    d.register(
+        Contract {
+            id: id(),
+            kind: Kind::Operation,
+            input_schema: json!({"type":"object"}),
+            output_schema: json!({"type":"object"}),
+            error_schema: json!({"type":"object"}),
+            event_schema: json!(true),
+            required_capabilities: vec![],
+            confirmation_required: false,
+            support: Support::Supported,
+            metadata: herald::Metadata::default(),
+            resource: None,
+            secrets: herald::Secrets::default(),
+        },
+        Arc::new(Steps {
+            reached: reached.clone(),
+            release: release.clone(),
+        }),
+    )
+    .unwrap();
+    let runtime = open(&Arc::new(d), &Arc::new(MemoryOperationStore::default())).await;
+
+    let Started::Running(operation) = runtime
+        .start(request("a", json!({})), "k".into(), live())
+        .await
+    else {
+        panic!("the operation is running");
+    };
+    reached.notified().await;
+    // The notes are written by a task of their own, so wait for both to land.
+    let view = loop {
+        let view = runtime.get(&who("a"), &operation).await.unwrap().unwrap();
+        if notes(&view.events).len() == 2 {
+            break view;
+        }
+        tokio::task::yield_now().await;
+    };
+    assert_eq!(view.state(), &OperationState::Accepted);
+    assert_eq!(
+        notes(&view.events),
+        [json!({"done": 1}), json!({"done": 2})]
+    );
+
+    // A client reconnecting with the cursor it last held misses nothing and sees nothing twice.
+    let seen = view.events.len() as u64;
+    assert!(
+        runtime
+            .events_after(&who("a"), &operation, seen)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let one_behind = runtime
+        .events_after(&who("a"), &operation, seen - 1)
+        .await
+        .unwrap();
+    assert_eq!(one_behind.len(), 1);
+    assert_eq!(notes(&one_behind), [json!({"done": 2})]);
+
+    release.notify_one();
+    loop {
+        let view = runtime.get(&who("a"), &operation).await.unwrap().unwrap();
+        if matches!(view.state(), OperationState::Completed(_)) {
+            assert_eq!(
+                notes(&view.events),
+                [json!({"done": 1}), json!({"done": 2})]
+            );
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+}
