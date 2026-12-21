@@ -1,5 +1,5 @@
 [workspace]
-# Herald is consumed as a tagged git dependency, not from a registry.
+# Herald is consumed as a tagged git dependency, not from a registry: the name `herald` on crates.io belongs to an unrelated crate, so a release is the git tag and release-plz must compare against that tag, which it does for a package whose manifest says `publish = false`.
 publish = false
 semver_check = false
 
