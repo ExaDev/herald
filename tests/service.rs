@@ -104,6 +104,7 @@ fn contract(name: &str, kind: Kind, confirmation: bool) -> Contract {
         required_capabilities: vec![],
         confirmation_required: confirmation,
         support: Support::Supported,
+        metadata: herald::Metadata::default(),
     }
 }
 fn who(name: &str) -> Principal {

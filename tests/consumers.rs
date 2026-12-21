@@ -74,6 +74,7 @@ fn contract(
         required_capabilities: vec![],
         confirmation_required,
         support: Support::Supported,
+        metadata: herald::Metadata::default(),
     }
 }
 fn request(name: &str, version: u32, input: Value) -> Request {

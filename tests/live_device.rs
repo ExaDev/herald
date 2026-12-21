@@ -116,6 +116,7 @@ async fn herald_reads_status_and_discovery_from_a_physical_device() {
                 required_capabilities: vec![],
                 confirmation_required: false,
                 support: support(found.status),
+                metadata: herald::Metadata::default(),
             },
             Arc::new(ReadStatus(device)),
         )

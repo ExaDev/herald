@@ -146,6 +146,7 @@ fn contract(name: &str, kind: Kind) -> Contract {
         required_capabilities: vec![],
         confirmation_required: false,
         support: Support::Supported,
+        metadata: herald::Metadata::default(),
     }
 }
 
@@ -1238,6 +1239,33 @@ async fn an_abandoned_query_is_told_to_stop_too() {
 }
 
 #[test]
+fn the_document_carries_what_the_product_says_about_a_capability() {
+    use herald::{Metadata, Support, service::Descriptor};
+    let descriptor = Descriptor {
+        id: id("erase"),
+        kind: Kind::Operation,
+        input_schema: json!({"type": "object"}),
+        output_schema: json!({"type": "object"}),
+        error_schema: json!({"type": "object"}),
+        confirmation_required: true,
+        support: Support::Supported,
+        metadata: Metadata {
+            title: Some("Erase the store".into()),
+            description: Some("Removes every record.".into()),
+            destructive: true,
+            idempotent: true,
+        },
+    };
+    let scheme = json!({"type": "apiKey", "in": "header", "name": "x-key"});
+    let doc = herald_http::document(&[descriptor], &scheme);
+    let route = &doc["paths"]["/v1/capabilities/erase/1/call"]["post"];
+    assert_eq!(route["summary"], "Erase the store");
+    assert_eq!(route["description"], "Removes every record.");
+    assert_eq!(route["x-herald-destructive"], true);
+    assert_eq!(route["x-herald-idempotent"], true);
+}
+
+#[test]
 fn the_document_keeps_schema_references_resolvable_and_advertises_the_boundary_scheme() {
     use herald::{Support, service::Descriptor};
     let descriptor = Descriptor {
@@ -1252,6 +1280,7 @@ fn the_document_keeps_schema_references_resolvable_and_advertises_the_boundary_s
         error_schema: json!({"type": "object"}),
         confirmation_required: false,
         support: Support::Supported,
+        metadata: herald::Metadata::default(),
     };
     let scheme = json!({"type": "apiKey", "in": "header", "name": "x-key"});
     let doc = herald_http::document(&[descriptor], &scheme);
@@ -1294,6 +1323,7 @@ fn components_do_not_collide_when_names_differ_only_in_punctuation() {
         error_schema: json!({"type": "object"}),
         confirmation_required: false,
         support: Support::Supported,
+        metadata: herald::Metadata::default(),
     };
     let doc = herald_http::document(
         &[
@@ -1861,6 +1891,7 @@ fn operation_ids_are_identifiers_even_when_names_fold_together() {
         error_schema: json!({"type": "object"}),
         confirmation_required: false,
         support: Support::Supported,
+        metadata: herald::Metadata::default(),
     };
     let doc = herald_http::document(
         &[query("a.b"), query("a-b"), query("a_b"), query("plain")],

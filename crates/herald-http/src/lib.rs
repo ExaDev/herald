@@ -327,7 +327,7 @@ fn descriptor_schema() -> Value {
     json!({
         "type": "object",
         "required": ["id", "kind", "input_schema", "output_schema", "error_schema",
-                     "confirmation_required", "support"],
+                     "confirmation_required", "support", "metadata"],
         "properties": {
             "id": {"type": "object", "required": ["name", "version"],
                    "properties": {"name": {"type": "string"}, "version": {"type": "integer", "minimum": 0}}},
@@ -336,7 +336,16 @@ fn descriptor_schema() -> Value {
             "output_schema": {},
             "error_schema": {},
             "confirmation_required": {"type": "boolean"},
-            "support": {"enum": ["Supported", "Unsupported", "Unknown"]}
+            "support": {"enum": ["Supported", "Unsupported", "Unknown"]},
+            "metadata": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": ["string", "null"]},
+                    "description": {"type": ["string", "null"]},
+                    "destructive": {"type": "boolean"},
+                    "idempotent": {"type": "boolean"}
+                }
+            }
         }
     })
 }
@@ -406,15 +415,21 @@ pub fn document(descriptors: &[Descriptor], security: &Value) -> Value {
         });
         let result = call_result(&output, &failure);
         let route = |id: String, summary: &str, responses: Value| {
-            json!({
+            let mut route = json!({
                 "operationId": id,
-                "summary": summary,
+                "summary": d.metadata.title.as_deref().unwrap_or(summary),
                 "x-herald-kind": d.kind,
                 "x-herald-confirmation-required": d.confirmation_required,
                 "x-herald-support": d.support,
+                "x-herald-destructive": d.metadata.destructive,
+                "x-herald-idempotent": d.metadata.idempotent,
                 "requestBody": body,
                 "responses": with_failures(responses)
-            })
+            });
+            if let Some(description) = &d.metadata.description {
+                route["description"] = json!(description);
+            }
+            route
         };
         paths.insert(
             format!("{base}/call"),

@@ -300,6 +300,7 @@ fn dispatcher(calls: &Arc<AtomicUsize>, stall: bool) -> Arc<Dispatcher> {
             required_capabilities: vec![],
             confirmation_required: false,
             support: Support::Supported,
+            metadata: herald::Metadata::default(),
         },
         Arc::new(Work {
             calls: calls.clone(),

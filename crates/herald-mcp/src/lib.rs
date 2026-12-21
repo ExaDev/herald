@@ -183,23 +183,33 @@ pub fn tool_input_schema(descriptor: &Descriptor) -> Value {
 }
 
 fn tool_of(descriptor: &Descriptor) -> Tool {
+    let metadata = &descriptor.metadata;
+    let mut annotations = rmcp::model::ToolAnnotations::default()
+        // A query changes nothing, which a client may rely on to call it without asking.
+        .read_only(descriptor.kind == Kind::Query)
+        .destructive(metadata.destructive)
+        .idempotent(metadata.idempotent);
+    annotations.title = metadata.title.clone();
     Tool::new(
         Cow::Owned(tool_name(&descriptor.id)),
-        Cow::Owned(match descriptor.kind {
-            Kind::Operation => format!(
-                "Operation {} (version {}).",
-                descriptor.id.name, descriptor.id.version
-            ),
-            _ => format!(
-                "Query {} (version {}).",
-                descriptor.id.name, descriptor.id.version
-            ),
+        Cow::Owned(match &metadata.description {
+            Some(description) => description.clone(),
+            None => match descriptor.kind {
+                Kind::Operation => format!(
+                    "Operation {} (version {}).",
+                    descriptor.id.name, descriptor.id.version
+                ),
+                _ => format!(
+                    "Query {} (version {}).",
+                    descriptor.id.name, descriptor.id.version
+                ),
+            },
         }),
         object(tool_input_schema(descriptor)),
     )
     .with_raw_output_schema(object(tool_output_schema(descriptor)))
-    // A query changes nothing, which a client may rely on to call it without asking. Whether a capability needs confirmation and whether it is supported are the product's to state, and ride in `_meta`, where the HTTP document carries them as `x-herald-*` extensions.
-    .annotate(rmcp::model::ToolAnnotations::default().read_only(descriptor.kind == Kind::Query))
+    .annotate(annotations)
+    // Whether a capability needs confirmation and whether it is supported are the product's to state, and ride in `_meta`, where the HTTP document carries them as `x-herald-*` extensions.
     .with_meta(rmcp::model::MetaObject(object_map(json!({
         "herald": {
             "kind": descriptor.kind,

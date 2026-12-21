@@ -172,6 +172,7 @@ fn contract(name: &str) -> Contract {
         required_capabilities: vec![],
         confirmation_required: true,
         support: Support::Supported,
+        metadata: herald::Metadata::default(),
     }
 }
 #[tokio::test]

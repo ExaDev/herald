@@ -41,6 +41,19 @@ pub struct CapabilityId {
     pub version: u32,
 }
 
+/// What a person or an agent choosing whether to call a capability is told about it. These are descriptions, never policy: authorisation, confirmation and support are decided by the product's ports and the fields of [`Contract`], and nothing here changes what a request is allowed to do.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+pub struct Metadata {
+    /// A short human-readable name.
+    pub title: Option<String>,
+    /// What the capability does and when to use it.
+    pub description: Option<String>,
+    /// The capability can destroy data or change it in a way that cannot be undone, so a client may ask before calling it.
+    pub destructive: bool,
+    /// Calling it again with the same input has no further effect, so a client may retry it after an uncertain outcome without a new key. This is the product's claim about its own handler.
+    pub idempotent: bool,
+}
+
 /// Schemas and presentation-independent semantics supplied by the product.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct Contract {
@@ -53,6 +66,7 @@ pub struct Contract {
     pub required_capabilities: Vec<String>,
     pub confirmation_required: bool,
     pub support: Support,
+    pub metadata: Metadata,
 }
 
 /// A request carries an identity reference from a trusted transport boundary. The product authoriser must verify its provenance; caller-controlled identity and confirmation fields are not proof of authentication or consent.

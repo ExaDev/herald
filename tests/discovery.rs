@@ -74,6 +74,7 @@ async fn subscription_events_are_validated() {
                 required_capabilities: vec![],
                 confirmation_required: false,
                 support: Support::Supported,
+                metadata: herald::Metadata::default(),
             },
             ports,
         )
@@ -134,6 +135,7 @@ async fn discovery_preserves_support_and_denies_unavailable_operations() {
                     required_capabilities: vec![],
                     confirmation_required: false,
                     support,
+                    metadata: herald::Metadata::default(),
                 },
                 ports.clone(),
             )

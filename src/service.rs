@@ -1,7 +1,7 @@
 //! The protocol-free surface every adapter calls. It owns no protocol: an adapter authenticates its caller into a [`Principal`], names its [`Surface`], and maps this service's results onto its own messages. Exposure, identity, idempotency and error typing are therefore decided once.
 
 use crate::{
-    Cancellation, CapabilityId, DispatchError, Dispatcher, Kind, Outcome, Request, Support,
+    Cancellation, CapabilityId, DispatchError, Dispatcher, Kind, Metadata, Outcome, Request, Support,
     exposure::{Exposure, Surface},
     runtime::{OperationEvent, OperationId, OperationView, Runtime, Started},
     wire::{ErrorCode, WireError},
@@ -72,6 +72,7 @@ pub struct Descriptor {
     pub error_schema: Value,
     pub confirmation_required: bool,
     pub support: Support,
+    pub metadata: Metadata,
 }
 
 /// The result of running a capability to completion.
@@ -262,6 +263,7 @@ impl Service {
                 error_schema: contract.error_schema.clone(),
                 confirmation_required: contract.confirmation_required,
                 support: contract.support.clone(),
+                metadata: contract.metadata.clone(),
             });
         }
         listed
