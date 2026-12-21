@@ -24,6 +24,7 @@ const RESERVED: [&str; 4] = ["json", "yes", "key", "input-json"];
 pub struct Overrides {
     names: BTreeMap<CapabilityId, Naming>,
     renderers: BTreeMap<CapabilityId, Renderer>,
+    keyless: bool,
 }
 
 /// How a capability's successful result reads on a terminal, from its JSON.
@@ -65,6 +66,13 @@ impl Naming {
 impl Overrides {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Leaves `--key` off every operation's command. A command line that runs a capability with [`invoke`] has no runtime behind it to record the operation, so an idempotency key would be accepted and do nothing; a product that serves a runtime to its commands keeps the option.
+    #[must_use]
+    pub fn without_keys(mut self) -> Self {
+        self.keyless = true;
+        self
     }
 
     /// Names the command for `capability`.
@@ -310,6 +318,7 @@ fn leaf(
     name: &str,
     contract: &Contract,
     naming: Option<&Naming>,
+    keyed: bool,
 ) -> Result<(Command, Route), DeriveError> {
     let capability = contract.id.clone();
     let schema = &contract.input_schema;
@@ -410,7 +419,7 @@ fn leaf(
                 .help("Confirm without being asked"),
         );
     }
-    if operation {
+    if operation && keyed {
         command = command.arg(
             Arg::new("key")
                 .long("key")
@@ -457,7 +466,7 @@ pub fn derive<'a>(
                 capability: contract.id.clone(),
             });
         };
-        let (command, route) = leaf(last, contract, naming)?;
+        let (command, route) = leaf(last, contract, naming, !overrides.keyless)?;
         if routes.insert(path.clone(), route).is_some() {
             return Err(DeriveError::Collision { path });
         }

@@ -463,3 +463,26 @@ fn a_property_can_be_a_positional_argument_so_a_product_keeps_its_command_line()
         }
     );
 }
+
+#[test]
+fn a_product_without_a_runtime_behind_its_commands_leaves_out_the_key_option() {
+    let r = registry(true);
+    let (keyed, _) = app(&r, &Overrides::new());
+    let (keyless, _) = app(&r, &Overrides::new().without_keys());
+    let has_key = |app: &Command| {
+        app.find_subcommand("doubts")
+            .unwrap()
+            .get_arguments()
+            .any(|arg| arg.get_id() == "key")
+    };
+    assert!(has_key(&keyed));
+    assert!(!has_key(&keyless));
+    // A query never had one.
+    assert!(
+        !keyed
+            .find_subcommand("fails")
+            .unwrap()
+            .get_arguments()
+            .any(|a| a.get_id() == "key")
+    );
+}
