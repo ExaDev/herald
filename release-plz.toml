@@ -24,3 +24,8 @@ version_group = "workspace"
 name = "herald-mcp"
 release = false
 version_group = "workspace"
+
+[[package]]
+name = "herald-wasm-test"
+release = false
+version_group = "workspace"

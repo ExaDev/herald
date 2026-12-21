@@ -1,6 +1,6 @@
 //! The in-process dispatcher in a browser-like runtime: no Tokio runtime and no timers, so nothing that spawns a task or waits on a clock may be in the path of `dispatch` or `subscribe`.
 //!
-//! Run with `wasm-pack test --node -- --no-default-features --test wasm`. Native builds compile this file to nothing.
+//! Run with `wasm-pack test --node crates/herald-wasm-test`. Native builds compile this file to nothing.
 #![cfg(target_arch = "wasm32")]
 
 use herald::{

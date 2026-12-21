@@ -1,0 +1,16 @@
+[package]
+name = "herald-wasm-test"
+version = "0.1.1"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Runs Herald's in-process dispatcher under a JavaScript runtime, with no Tokio runtime behind it"
+
+# Its own crate so the browser build does not compile the native-only integration tests of the main crate.
+[dependencies]
+herald = { path = "../..", default-features = false }
+serde_json = "1"
+tokio = { version = "1", default-features = false, features = ["sync"] }
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen-test = "0.3"
