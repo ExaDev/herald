@@ -141,3 +141,9 @@ jobs:
       - name: Create the tag and GitHub release
         if: steps.bump.outputs.bumped == 'true'
         run: release-plz release --git-token ${{ secrets.GITHUB_TOKEN }}
+      # release-plz exits 0 with "nothing to release" when it skips a package, which once left a version bump without a tag, so check that the tag exists.
+      - name: Check the tag exists
+        if: steps.bump.outputs.bumped == 'true'
+        run: |
+          VERSION=$(grep -m1 '^version = ' Cargo.toml | sed -E 's/version = "(.*)"/\1/')
+          git ls-remote --exit-code --tags origin "refs/tags/herald-v${VERSION}"
