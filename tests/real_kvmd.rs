@@ -267,6 +267,7 @@ fn contract(name: &str, kind: Kind, confirmation: bool, support: Support) -> Con
         required_capabilities: vec![],
         confirmation_required: confirmation,
         support,
+        metadata: herald::Metadata::default(),
     }
 }
 fn request(name: &str) -> Request {

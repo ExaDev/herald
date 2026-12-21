@@ -74,6 +74,7 @@ async fn source_open_failure_is_returned_and_audited() {
                 required_capabilities: vec![],
                 confirmation_required: false,
                 support: Support::Supported,
+                metadata: herald::Metadata::default(),
             },
             Arc::new(FailedSource),
         )
@@ -124,6 +125,7 @@ async fn interrupted_authorisation_is_audited_before_handler_start() {
                 required_capabilities: vec![],
                 confirmation_required: false,
                 support: Support::Supported,
+                metadata: herald::Metadata::default(),
             },
             ports.clone(),
         )
@@ -167,6 +169,7 @@ async fn interrupted_subscription_setup_is_audited_as_unknown() {
                 required_capabilities: vec![],
                 confirmation_required: false,
                 support: Support::Supported,
+                metadata: herald::Metadata::default(),
             },
             ports.clone(),
         )

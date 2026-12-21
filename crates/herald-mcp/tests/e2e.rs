@@ -173,6 +173,7 @@ fn contract(name: &str, kind: Kind) -> Contract {
         required_capabilities: vec![],
         confirmation_required: false,
         support: Support::Supported,
+        metadata: herald::Metadata::default(),
     }
 }
 
@@ -220,6 +221,14 @@ async fn world_with(boundary_limits: Limits) -> World {
         match name {
             "confirms" => contract.confirmation_required = true,
             "unsupported" => contract.support = Support::Unsupported,
+            "write" => {
+                contract.metadata = herald::Metadata {
+                    title: Some("Write a value".into()),
+                    description: Some("Stores the value it is given.".into()),
+                    destructive: true,
+                    idempotent: true,
+                }
+            }
             "unsure" => contract.support = Support::Unknown,
             // A query whose input is not an object cannot be an MCP tool's arguments.
             "scalar" => contract.input_schema = json!({"type": "integer"}),
@@ -403,6 +412,12 @@ async fn both_transports_expose_the_same_tools_with_the_same_schemas() {
     let read = &over_stdio.iter().find(|(n, _)| n == "read.v1").unwrap().1;
     assert_eq!(read["annotations"]["readOnlyHint"], true);
     assert_eq!(write["annotations"]["readOnlyHint"], false);
+    // What the product says about a capability reaches the tool: its title and description, and the hints a client uses to decide whether to ask first or retry.
+    assert_eq!(write["annotations"]["title"], "Write a value");
+    assert_eq!(write["annotations"]["destructiveHint"], true);
+    assert_eq!(write["annotations"]["idempotentHint"], true);
+    assert_eq!(write["description"], "Stores the value it is given.");
+    assert_eq!(read["annotations"]["destructiveHint"], false);
     assert_eq!(write["meta"]["herald"]["kind"], "Operation");
     assert_eq!(write["meta"]["herald"]["confirmation_required"], false);
     assert_eq!(write["meta"]["herald"]["support"], "Supported");
@@ -1029,6 +1044,7 @@ async fn a_tool_schema_keeps_its_own_pointers_valid_once_nested_in_the_operation
         error_schema: json!({"type": "object"}),
         confirmation_required: false,
         support: Support::Supported,
+        metadata: herald::Metadata::default(),
     };
     let schema = herald_mcp::tool_input_schema(&descriptor);
     assert!(schema["properties"]["input"].get("$defs").is_none());
@@ -1222,6 +1238,7 @@ fn definitions_in_input_output_and_error_schemas_resolve_in_the_published_tool_s
         }),
         confirmation_required: false,
         support: Support::Supported,
+        metadata: herald::Metadata::default(),
     };
     let input = herald_mcp::tool_input_schema(&descriptor);
     let input = jsonschema::validator_for(&input).expect("input schema is valid");
@@ -1560,6 +1577,7 @@ fn an_operation_input_nested_in_the_wrapper_names_no_dialect_of_its_own() {
         error_schema: json!({"type": "object"}),
         confirmation_required: false,
         support: Support::Supported,
+        metadata: herald::Metadata::default(),
     };
     let schema = herald_mcp::tool_input_schema(&descriptor);
     assert!(schema["properties"]["input"].get("$schema").is_none());

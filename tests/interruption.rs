@@ -78,6 +78,7 @@ async fn detached_operation_finishes_after_caller_drops_handle() {
                 required_capabilities: vec![],
                 confirmation_required: false,
                 support: Support::Supported,
+                metadata: herald::Metadata::default(),
             },
             Arc::new(Completion(tokio::sync::Mutex::new(Some(rx)))),
         )
@@ -127,6 +128,7 @@ async fn dropping_a_started_handler_reports_unknown_outcome() {
                 required_capabilities: vec![],
                 confirmation_required: false,
                 support: Support::Supported,
+                metadata: herald::Metadata::default(),
             },
             ports.clone(),
         )
