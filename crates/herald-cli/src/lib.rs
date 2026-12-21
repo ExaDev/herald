@@ -1,0 +1,627 @@
+//! Command line subcommands derived from Herald contracts, so a product's capability-backed commands cannot drift from the registry: the arguments come from each input schema, the help from its metadata, and `--json`, `--yes` and `--key` from what the contract is.
+//!
+//! [`derive`] reads the contracts exposed on [`Surface::Cli`] and returns a [`Derived`]. A product mounts [`Derived::commands`] next to its own clap commands, matches the command line, and passes the matches to [`Derived::invocation`]. It runs the [`Invocation`] in process with [`invoke`] and prints the [`Rendered`] result. Product workflows that are not capabilities stay ordinary clap commands.
+//!
+//! A command is named by its capability: `pin.add` is `pin add`, nested under a `pin` command that several capabilities can share. A product renames or aliases a command with [`Overrides`], for example to keep the names it already ships.
+//!
+//! Each property of an input schema's root object is a `--kebab-case` option. A string, integer, number or boolean property takes a typed value (a boolean takes `true` or `false`, and bare `--flag` means true), a string property with an `enum` takes one of its values, and an array of those repeats the option. Anything else, such as an object or a property described by `oneOf`, takes its value as JSON text. A property in the schema's `required` list is a required option. `--input-json` takes the whole input as JSON instead of options.
+
+use clap::{Arg, ArgAction, ArgMatches, Command, builder::PossibleValuesParser, value_parser};
+use herald::{
+    Cancellation, CapabilityId, Contract, DispatchError, Dispatcher, Kind, Outcome, Request,
+    Resource,
+    exposure::{Exposure, Surface},
+    wire::WireError,
+};
+use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
+use std::fmt;
+
+/// Options every derived command defines itself, so a property may not use one of these names.
+const RESERVED: [&str; 4] = ["json", "yes", "key", "input-json"];
+
+/// How a product names a capability's command, when the name derived from the capability is not the one it ships.
+#[derive(Clone, Debug, Default)]
+pub struct Overrides {
+    names: BTreeMap<CapabilityId, Naming>,
+}
+
+/// A command's path and the aliases of its last word.
+#[derive(Clone, Debug)]
+pub struct Naming {
+    path: Vec<String>,
+    aliases: Vec<String>,
+}
+
+impl Naming {
+    /// A command reached by `path`, for example `["pin", "add"]` or `["unpin"]`.
+    pub fn new(path: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        Self {
+            path: path.into_iter().map(Into::into).collect(),
+            aliases: Vec::new(),
+        }
+    }
+
+    /// Also accepts `alias` in place of the command's last word.
+    pub fn alias(mut self, alias: impl Into<String>) -> Self {
+        self.aliases.push(alias.into());
+        self
+    }
+}
+
+impl Overrides {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Names the command for `capability`.
+    pub fn name(mut self, capability: CapabilityId, naming: Naming) -> Self {
+        self.names.insert(capability, naming);
+        self
+    }
+}
+
+/// Why contracts could not be turned into commands. The registry is wrong, so a product finds out when it builds its command line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DeriveError {
+    /// Two capabilities, or a capability and a command group, want the same command path.
+    Collision { path: Vec<String> },
+    /// A capability's command path is empty.
+    EmptyPath { capability: CapabilityId },
+    /// An input property would be an option that a derived command defines itself.
+    ReservedOption {
+        capability: CapabilityId,
+        option: String,
+    },
+    /// Two input properties of one capability give the same option name.
+    DuplicateOption {
+        capability: CapabilityId,
+        option: String,
+    },
+    /// A capability's input schema does not describe an object, so it has no options to derive. It is left out of the command line rather than guessed at.
+    NotAnObject { capability: CapabilityId },
+}
+
+impl fmt::Display for DeriveError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Collision { path } => {
+                write!(f, "two commands share the path `{}`", path.join(" "))
+            }
+            Self::EmptyPath { capability } => {
+                write!(
+                    f,
+                    "capability {}.v{} has an empty command path",
+                    capability.name, capability.version
+                )
+            }
+            Self::ReservedOption { capability, option } => write!(
+                f,
+                "capability {}.v{} has an input property whose option `--{option}` is reserved",
+                capability.name, capability.version
+            ),
+            Self::DuplicateOption { capability, option } => write!(
+                f,
+                "capability {}.v{} has two input properties that both become `--{option}`",
+                capability.name, capability.version
+            ),
+            Self::NotAnObject { capability } => write!(
+                f,
+                "capability {}.v{} has an input schema that does not describe an object",
+                capability.name, capability.version
+            ),
+        }
+    }
+}
+
+impl std::error::Error for DeriveError {}
+
+/// How an option's value is read.
+#[derive(Clone, Debug)]
+enum Reading {
+    Text,
+    Integer,
+    Number,
+    Boolean,
+    Choice(Vec<String>),
+    /// JSON text, for a schema that is not a plain scalar.
+    Json,
+}
+
+#[derive(Clone, Debug)]
+struct Property {
+    name: String,
+    option: String,
+    value: Reading,
+    repeated: bool,
+}
+
+#[derive(Clone, Debug)]
+struct Route {
+    capability: CapabilityId,
+    properties: Vec<Property>,
+    operation: bool,
+    confirmation_required: bool,
+}
+
+/// The commands derived from a registry, and what is needed to read a command line back into a request.
+#[derive(Clone, Debug)]
+pub struct Derived {
+    commands: Vec<Command>,
+    routes: BTreeMap<Vec<String>, Route>,
+}
+
+/// A capability call read from the command line.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Invocation {
+    pub capability: CapabilityId,
+    pub input: Value,
+    /// `--json` was given: print the result as JSON.
+    pub json: bool,
+    /// `--yes` was given. It is the local operator's consent, which the product's confirmer reads from [`Request::confirmed`].
+    pub yes: bool,
+    /// `--key`, for an operation.
+    pub key: Option<String>,
+}
+
+/// Why a command line could not become an [`Invocation`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArgError(pub String);
+
+impl fmt::Display for ArgError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ArgError {}
+
+fn kebab(name: &str) -> String {
+    let mut out = String::new();
+    for (index, c) in name.chars().enumerate() {
+        if c == '_' {
+            out.push('-');
+        } else if c.is_ascii_uppercase() {
+            if index > 0 && !out.ends_with('-') {
+                out.push('-');
+            }
+            out.push(c.to_ascii_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The scalar a schema describes, if it is one: the first type that is not `null`, with an `enum` of strings as a choice.
+fn scalar(schema: &Value) -> Option<Reading> {
+    if let Some(choices) = schema.get("enum").and_then(Value::as_array) {
+        let names: Option<Vec<String>> = choices
+            .iter()
+            .map(|c| c.as_str().map(str::to_owned))
+            .collect();
+        return names.map(Reading::Choice);
+    }
+    let kind = match schema.get("type")? {
+        Value::String(kind) => kind.as_str(),
+        Value::Array(kinds) => kinds
+            .iter()
+            .filter_map(Value::as_str)
+            .find(|k| *k != "null")?,
+        _ => return None,
+    };
+    match kind {
+        "string" => Some(Reading::Text),
+        "integer" => Some(Reading::Integer),
+        "number" => Some(Reading::Number),
+        "boolean" => Some(Reading::Boolean),
+        _ => None,
+    }
+}
+
+fn property_of(schema: &Value) -> (Reading, bool) {
+    if let Some(value) = scalar(schema) {
+        return (value, false);
+    }
+    if schema.get("type").and_then(Value::as_str) == Some("array")
+        && let Some(value) = schema.get("items").and_then(scalar)
+    {
+        return (value, true);
+    }
+    (Reading::Json, false)
+}
+
+fn description(schema: &Value) -> Option<String> {
+    schema
+        .get("description")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
+fn argument(property: &Property, required: bool, help: Option<String>) -> Arg {
+    let mut arg = Arg::new(property.name.clone()).long(property.option.clone());
+    if required {
+        // `--input-json` supplies the whole input instead of the options.
+        arg = arg.required_unless_present("input-json");
+    }
+    if let Some(help) = help {
+        arg = arg.help(help);
+    }
+    arg = match &property.value {
+        Reading::Text | Reading::Json => arg.value_parser(value_parser!(String)),
+        Reading::Integer => arg.value_parser(value_parser!(i64)),
+        Reading::Number => arg.value_parser(value_parser!(f64)),
+        Reading::Boolean => arg
+            .value_parser(value_parser!(bool))
+            .num_args(0..=1)
+            .default_missing_value("true"),
+        Reading::Choice(choices) => arg.value_parser(PossibleValuesParser::new(choices.clone())),
+    };
+    if property.repeated {
+        arg = arg.action(ArgAction::Append);
+    }
+    arg
+}
+
+fn leaf(
+    name: &str,
+    contract: &Contract,
+    naming: Option<&Naming>,
+) -> Result<(Command, Route), DeriveError> {
+    let capability = contract.id.clone();
+    let schema = &contract.input_schema;
+    // A schema that does not say `type: object` still describes no object to derive options from.
+    if schema.get("type").and_then(Value::as_str) != Some("object") {
+        return Err(DeriveError::NotAnObject { capability });
+    }
+    let required: Vec<&str> = schema
+        .get("required")
+        .and_then(Value::as_array)
+        .map(|names| names.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let mut command = Command::new(name.to_owned());
+    if let Some(naming) = naming {
+        for alias in &naming.aliases {
+            command = command.visible_alias(alias.clone());
+        }
+    }
+    let about = contract
+        .metadata
+        .title
+        .clone()
+        .unwrap_or_else(|| format!("{} (version {})", contract.id.name, contract.id.version));
+    command = command.about(about);
+    if let Some(long) = &contract.metadata.description {
+        command = command.long_about(long.clone());
+    }
+    let mut properties = Vec::new();
+    let mut taken: Vec<String> = Vec::new();
+    if let Some(declared) = schema.get("properties").and_then(Value::as_object) {
+        for (property_name, property_schema) in declared {
+            let option = kebab(property_name);
+            if RESERVED.contains(&option.as_str()) {
+                return Err(DeriveError::ReservedOption { capability, option });
+            }
+            if taken.contains(&option) {
+                return Err(DeriveError::DuplicateOption { capability, option });
+            }
+            taken.push(option.clone());
+            let (value, repeated) = property_of(property_schema);
+            let property = Property {
+                name: property_name.clone(),
+                option,
+                value,
+                repeated,
+            };
+            command = command.arg(
+                argument(
+                    &property,
+                    required.contains(&property_name.as_str()),
+                    description(property_schema),
+                )
+                .conflicts_with("input-json"),
+            );
+            properties.push(property);
+        }
+    }
+    let operation = contract.kind == Kind::Operation;
+    command = command
+        .arg(
+            Arg::new("input-json")
+                .long("input-json")
+                .value_name("JSON")
+                .help("The whole input as JSON, instead of options")
+                .value_parser(value_parser!(String)),
+        )
+        .arg(
+            Arg::new("json")
+                .long("json")
+                .action(ArgAction::SetTrue)
+                .help("Print the result as JSON"),
+        );
+    if contract.confirmation_required {
+        command = command.arg(
+            Arg::new("yes")
+                .long("yes")
+                .short('y')
+                .action(ArgAction::SetTrue)
+                .help("Confirm without being asked"),
+        );
+    }
+    if operation {
+        command = command.arg(
+            Arg::new("key")
+                .long("key")
+                .value_name("KEY")
+                .help("An idempotency key, so a retry does not repeat the operation")
+                .value_parser(value_parser!(String)),
+        );
+    }
+    Ok((
+        command,
+        Route {
+            capability: contract.id.clone(),
+            properties,
+            operation,
+            confirmation_required: contract.confirmation_required,
+        },
+    ))
+}
+
+/// Derives a command for every contract exposed on [`Surface::Cli`], in the order of `contracts`. A group is a command that only holds other commands, and it is created for the shared words of paths.
+pub fn derive<'a>(
+    contracts: impl IntoIterator<Item = &'a Contract>,
+    exposure: &Exposure,
+    overrides: &Overrides,
+) -> Result<Derived, DeriveError> {
+    let mut routes: BTreeMap<Vec<String>, Route> = BTreeMap::new();
+    let mut leaves: Vec<(Vec<String>, Command)> = Vec::new();
+    for contract in contracts {
+        if !exposure.exposes(Surface::Cli, &contract.id) || contract.kind == Kind::Subscription {
+            continue;
+        }
+        let naming = overrides.names.get(&contract.id);
+        let path: Vec<String> = match naming {
+            Some(naming) => naming.path.clone(),
+            None => contract.id.name.split('.').map(kebab).collect(),
+        };
+        let Some(last) = path.last() else {
+            return Err(DeriveError::EmptyPath {
+                capability: contract.id.clone(),
+            });
+        };
+        let (command, route) = leaf(last, contract, naming)?;
+        if routes.insert(path.clone(), route).is_some() {
+            return Err(DeriveError::Collision { path });
+        }
+        leaves.push((path, command));
+    }
+    // A path may not be both a command and the start of another path.
+    for (path, _) in &leaves {
+        for other in routes.keys() {
+            if other.len() > path.len() && other[..path.len()] == path[..] {
+                return Err(DeriveError::Collision { path: path.clone() });
+            }
+        }
+    }
+    Ok(Derived {
+        commands: group(leaves),
+        routes,
+    })
+}
+
+/// Nests leaves under the commands their paths share.
+fn group(leaves: Vec<(Vec<String>, Command)>) -> Vec<Command> {
+    let mut order: Vec<String> = Vec::new();
+    let mut tops: BTreeMap<String, Vec<(Vec<String>, Command)>> = BTreeMap::new();
+    for (path, command) in leaves {
+        let head = path[0].clone();
+        if !tops.contains_key(&head) {
+            order.push(head.clone());
+        }
+        tops.entry(head)
+            .or_default()
+            .push((path[1..].to_vec(), command));
+    }
+    order
+        .into_iter()
+        .map(|head| {
+            let members = tops.remove(&head).expect("every head was recorded");
+            if members.len() == 1 && members[0].0.is_empty() {
+                let (_, command) = members.into_iter().next().expect("one member");
+                return command;
+            }
+            let children = group(
+                members
+                    .into_iter()
+                    .filter(|(rest, _)| !rest.is_empty())
+                    .collect(),
+            );
+            Command::new(head)
+                .subcommand_required(true)
+                .arg_required_else_help(true)
+                .subcommands(children)
+        })
+        .collect()
+}
+
+impl Derived {
+    /// The commands to mount in the product's own clap command, each a top-level word.
+    pub fn commands(&self) -> &[Command] {
+        &self.commands
+    }
+
+    /// Reads the matched command line into an invocation. `matches` are the matches of the command the derived commands were mounted in. `Ok(None)` means the command line chose something else, such as one of the product's own commands.
+    pub fn invocation(&self, matches: &ArgMatches) -> Result<Option<Invocation>, ArgError> {
+        let mut path = Vec::new();
+        let mut current = matches;
+        while let Some((name, next)) = current.subcommand() {
+            path.push(name.to_owned());
+            current = next;
+        }
+        let Some(route) = self.routes.get(&path) else {
+            return Ok(None);
+        };
+        let input = if let Some(text) = current.get_one::<String>("input-json") {
+            serde_json::from_str(text)
+                .map_err(|e| ArgError(format!("`--input-json` is not JSON: {e}")))?
+        } else {
+            let mut input = Map::new();
+            for property in &route.properties {
+                if let Some(value) = read(current, property)? {
+                    input.insert(property.name.clone(), value);
+                }
+            }
+            Value::Object(input)
+        };
+        Ok(Some(Invocation {
+            capability: route.capability.clone(),
+            input,
+            json: current.get_flag("json"),
+            yes: route.confirmation_required && current.get_flag("yes"),
+            key: if route.operation {
+                current.get_one::<String>("key").cloned()
+            } else {
+                None
+            },
+        }))
+    }
+}
+
+fn read(matches: &ArgMatches, property: &Property) -> Result<Option<Value>, ArgError> {
+    let id = property.name.as_str();
+    if matches.value_source(id).is_none() {
+        return Ok(None);
+    }
+    let one = |matches: &ArgMatches| -> Result<Vec<Value>, ArgError> {
+        Ok(match &property.value {
+            Reading::Text | Reading::Choice(_) => matches
+                .get_many::<String>(id)
+                .into_iter()
+                .flatten()
+                .map(|v| json!(v))
+                .collect(),
+            Reading::Integer => matches
+                .get_many::<i64>(id)
+                .into_iter()
+                .flatten()
+                .map(|v| json!(v))
+                .collect(),
+            Reading::Number => matches
+                .get_many::<f64>(id)
+                .into_iter()
+                .flatten()
+                .map(|v| json!(v))
+                .collect(),
+            Reading::Boolean => matches
+                .get_many::<bool>(id)
+                .into_iter()
+                .flatten()
+                .map(|v| json!(v))
+                .collect(),
+            Reading::Json => matches
+                .get_many::<String>(id)
+                .into_iter()
+                .flatten()
+                .map(|text| {
+                    serde_json::from_str(text)
+                        .map_err(|e| ArgError(format!("`--{}` is not JSON: {e}", property.option)))
+                })
+                .collect::<Result<_, _>>()?,
+        })
+    };
+    let mut values = one(matches)?;
+    Ok(if property.repeated {
+        Some(Value::Array(values))
+    } else {
+        values.pop()
+    })
+}
+
+/// Runs an invocation in process, as `identity`. `confirmed` is the operator's `--yes`, which the product's confirmer reads; the dispatcher still authorises, validates and audits as for any caller.
+pub async fn invoke(
+    dispatcher: &Dispatcher,
+    invocation: &Invocation,
+    identity: &str,
+    cancellation: Cancellation,
+) -> Result<Outcome, DispatchError> {
+    dispatcher
+        .dispatch(
+            Request {
+                capability: invocation.capability.clone(),
+                identity: identity.to_owned(),
+                input: invocation.input.clone(),
+                confirmed: invocation.yes,
+                confirmation: None,
+                context: None,
+                resource: Resource::Unscoped,
+            },
+            cancellation,
+        )
+        .await
+}
+
+/// What a command prints and how it exits.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rendered {
+    pub stdout: String,
+    pub stderr: String,
+    /// 0 for a success, 1 for a failure, 2 when the outcome is unknown and the operation may have run.
+    pub code: i32,
+}
+
+/// The result of an invocation as the command line shows it. With `json`, the outcome's value is printed as JSON; otherwise an object is a `key: value` line for each field and anything else is JSON.
+pub fn render(result: &Result<Outcome, DispatchError>, json: bool) -> Rendered {
+    let show = |value: &Value| {
+        if json {
+            serde_json::to_string_pretty(value).expect("a JSON value serialises")
+        } else {
+            human(value)
+        }
+    };
+    match result {
+        Ok(Outcome::Success(value)) => Rendered {
+            stdout: format!("{}\n", show(value)),
+            stderr: String::new(),
+            code: 0,
+        },
+        Ok(Outcome::Error(value)) => Rendered {
+            stdout: String::new(),
+            stderr: format!("{}\n", show(value)),
+            code: 1,
+        },
+        Ok(Outcome::Unknown(value)) => Rendered {
+            stdout: String::new(),
+            stderr: format!(
+                "the outcome is unknown, so the operation may have run\n{}\n",
+                show(value)
+            ),
+            code: 2,
+        },
+        Err(error) => {
+            // The same typed error, and the same wording, that the network adapters give.
+            let wire = WireError::from(error);
+            Rendered {
+                stdout: String::new(),
+                stderr: format!("{}\n", wire.message),
+                code: 1,
+            }
+        }
+    }
+}
+
+fn human(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Object(fields) => fields
+            .iter()
+            .map(|(key, value)| match value {
+                Value::String(text) => format!("{key}: {text}"),
+                other => format!("{key}: {other}"),
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Value::Array(items) => items.iter().map(human).collect::<Vec<_>>().join("\n"),
+        other => other.to_string(),
+    }
+}
