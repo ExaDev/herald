@@ -113,6 +113,7 @@ fn contract(name: &str, kind: Kind, resource: Option<&str>) -> Contract {
         support: Support::Supported,
         metadata: herald::Metadata::default(),
         resource: resource.map(str::to_owned),
+        secrets: herald::Secrets::default(),
     }
 }
 

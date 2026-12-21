@@ -84,6 +84,7 @@ fn contract(name: &str, kind: Kind) -> Contract {
         support: Support::Supported,
         metadata: Metadata::default(),
         resource: None,
+        secrets: herald::Secrets::default(),
     }
 }
 

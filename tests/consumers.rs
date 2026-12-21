@@ -76,6 +76,7 @@ fn contract(
         support: Support::Supported,
         metadata: herald::Metadata::default(),
         resource: None,
+        secrets: herald::Secrets::default(),
     }
 }
 fn request(name: &str, version: u32, input: Value) -> Request {

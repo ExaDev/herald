@@ -80,6 +80,7 @@ async fn detached_operation_finishes_after_caller_drops_handle() {
                 support: Support::Supported,
                 metadata: herald::Metadata::default(),
                 resource: None,
+                secrets: herald::Secrets::default(),
             },
             Arc::new(Completion(tokio::sync::Mutex::new(Some(rx)))),
         )
@@ -133,6 +134,7 @@ async fn dropping_a_started_handler_reports_unknown_outcome() {
                 support: Support::Supported,
                 metadata: herald::Metadata::default(),
                 resource: None,
+                secrets: herald::Secrets::default(),
             },
             ports.clone(),
         )

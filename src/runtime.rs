@@ -641,13 +641,20 @@ impl Runtime {
     fn spawn_attempt(&self, request: Request, key: String, cancellation: Cancellation) -> Attempt {
         let scope = request.identity.clone();
         let id = operation_id(&scope, &key);
+        let (secret_input, secret_output) = self
+            .dispatcher
+            .contract(&request.capability)
+            .map(|c| (c.secrets.input.clone(), c.secrets.output.clone()))
+            .unwrap_or_default();
+        // What is stored, and what identifies the payload, never holds a secret field.
+        let stored_input = crate::redact(&request.input, &secret_input);
         let record = OperationRecord {
             id: id.clone(),
             scope,
             key,
-            digest: digest(&request),
+            digest: digest(&request.capability, &stored_input),
             capability: request.capability.clone(),
-            input: request.input.clone(),
+            input: stored_input,
             events: vec![OperationEvent {
                 seq: 0,
                 state: OperationState::Accepted,
@@ -700,6 +707,7 @@ impl Runtime {
                         in_flight,
                         admitted: Mutex::new(Some(admit_tx)),
                         record_error: Mutex::new(None),
+                        secret_output,
                     };
                     let result = dispatcher.dispatch_with(request, cancellation, &gate).await;
                     let record_error = gate
@@ -905,6 +913,8 @@ struct RuntimeGate<'a> {
     /// Fired when the reservation is held and the handler is about to run, so `start` can return early.
     admitted: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     record_error: Mutex<Option<StoreError>>,
+    /// The output fields the contract keeps out of the record.
+    secret_output: Vec<String>,
 }
 
 impl RuntimeGate<'_> {
@@ -975,7 +985,16 @@ impl Gate for RuntimeGate<'_> {
 
     fn complete<'a>(&'a self, _: &'a Request, outcome: &'a Outcome) -> PortFuture<'a, ()> {
         Box::pin(async move {
-            if let Err(error) = self.store.complete(&self.record.id, outcome.clone()).await {
+            let recorded = match outcome {
+                Outcome::Success(value) => {
+                    Outcome::Success(crate::redact(value, &self.secret_output))
+                }
+                Outcome::Error(value) => Outcome::Error(crate::redact(value, &self.secret_output)),
+                Outcome::Unknown(value) => {
+                    Outcome::Unknown(crate::redact(value, &self.secret_output))
+                }
+            };
+            if let Err(error) = self.store.complete(&self.record.id, recorded).await {
                 *self
                     .record_error
                     .lock()
@@ -994,11 +1013,11 @@ fn operation_id(scope: &str, key: &str) -> OperationId {
 }
 
 /// Hashes the capability and input as canonical text: object keys sorted, no whitespace. A number is written as `serde_json` writes it once parsed, so an integer and a float are different payloads (`1` and `1.0`) and a float's spelling is normalised (`1e5` and `100000.0` are the same).
-fn digest(request: &Request) -> String {
+fn digest(capability: &CapabilityId, input: &Value) -> String {
     let mut text = String::new();
-    canonical(&json!(request.capability), &mut text);
+    canonical(&json!(capability), &mut text);
     text.push('|');
-    canonical(&request.input, &mut text);
+    canonical(input, &mut text);
     hex(&Sha256::digest(text.as_bytes()))
 }
 

@@ -303,6 +303,7 @@ fn dispatcher(calls: &Arc<AtomicUsize>, stall: bool) -> Arc<Dispatcher> {
             support: Support::Supported,
             metadata: herald::Metadata::default(),
             resource: None,
+            secrets: herald::Secrets::default(),
         },
         Arc::new(Work {
             calls: calls.clone(),
