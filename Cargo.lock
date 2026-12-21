@@ -797,6 +797,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "herald-conformance"
+version = "0.1.1"
+dependencies = [
+ "axum",
+ "herald",
+ "herald-boundary",
+ "herald-http",
+ "herald-mcp",
+ "reqwest 0.12.28",
+ "rmcp",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "herald-http"
 version = "0.1.0"
 dependencies = [
