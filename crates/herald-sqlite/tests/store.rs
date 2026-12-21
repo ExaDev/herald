@@ -4,7 +4,8 @@
 //! with SIGKILL.
 
 use herald::runtime::{
-    OperationId, OperationRecord, OperationState, OperationStore, Reservation, Runtime, StoreBounds,
+    MAX_PROGRESS_EVENTS, OperationId, OperationRecord, OperationState, OperationStore, Reservation,
+    Runtime, StoreBounds,
 };
 use herald::service::Principal;
 use herald::{
@@ -410,4 +411,95 @@ async fn a_corrupt_stored_record_is_an_error_and_not_a_panic() {
 
 fn rusqlite_open(path: &std::path::Path) -> rusqlite::Connection {
     rusqlite::Connection::open(path).unwrap()
+}
+
+#[tokio::test]
+async fn progress_notes_are_kept_in_order_and_never_change_where_the_operation_stands() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ops.db");
+    let id = OperationId("op-a-1".into());
+    let store = SqliteStore::new(&path);
+    store.acquire().await.unwrap();
+    store.reserve(record("a", "1")).await.unwrap();
+    store
+        .append_progress(&id, json!({"done": 1}))
+        .await
+        .unwrap();
+    store
+        .append_progress(&id, json!({"done": 2}))
+        .await
+        .unwrap();
+    let read = store.get(&id).await.unwrap().unwrap();
+    assert_eq!(read.state(), &OperationState::Accepted);
+    assert_eq!(read.events.len(), 3);
+    // A note, then the outcome: finishing an operation with notes recorded is not "already finished".
+    store
+        .complete(&id, Outcome::Success(json!({"ok": true})))
+        .await
+        .unwrap();
+    // Nor does a note arriving after the outcome change anything.
+    store
+        .append_progress(&id, json!({"late": true}))
+        .await
+        .unwrap();
+    store.release();
+
+    // The notes survive the process, in order, before the outcome.
+    let reopened = SqliteStore::new(&path);
+    reopened.acquire().await.unwrap();
+    let read = reopened.get(&id).await.unwrap().unwrap();
+    assert_eq!(
+        read.state(),
+        &OperationState::Completed(Outcome::Success(json!({"ok": true})))
+    );
+    let notes: Vec<_> = read
+        .events
+        .iter()
+        .filter_map(|e| match &e.state {
+            OperationState::Progress(note) => Some(note.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(notes, [json!({"done": 1}), json!({"done": 2})]);
+    assert_eq!(read.events.len(), 4);
+}
+
+#[tokio::test]
+async fn an_operation_lost_after_progress_reads_as_interrupted_and_the_notes_stay() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ops.db");
+    let id = OperationId("op-a-1".into());
+    let store = SqliteStore::new(&path);
+    store.acquire().await.unwrap();
+    store.reserve(record("a", "1")).await.unwrap();
+    store.append_progress(&id, json!("half way")).await.unwrap();
+    store.release();
+    let reopened = SqliteStore::new(&path);
+    reopened.acquire().await.unwrap();
+    assert_eq!(reopened.recover().await.unwrap(), [id.clone()]);
+    let read = reopened.get(&id).await.unwrap().unwrap();
+    assert_eq!(read.state(), &OperationState::Interrupted);
+    assert!(
+        read.events
+            .iter()
+            .any(|e| e.state == OperationState::Progress(json!("half way")))
+    );
+}
+
+#[tokio::test]
+async fn progress_is_capped_per_operation() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteStore::new(&dir.path().join("ops.db"));
+    store.acquire().await.unwrap();
+    store.reserve(record("a", "1")).await.unwrap();
+    let id = OperationId("op-a-1".into());
+    for n in 0..MAX_PROGRESS_EVENTS + 5 {
+        store.append_progress(&id, json!(n)).await.unwrap();
+    }
+    let read = store.get(&id).await.unwrap().unwrap();
+    assert_eq!(read.events.len(), 1 + MAX_PROGRESS_EVENTS);
+    store
+        .complete(&id, Outcome::Success(json!(1)))
+        .await
+        .unwrap();
 }
