@@ -1,5 +1,5 @@
 [workspace]
-# Herald is consumed as a tagged git dependency, not from a registry: the name `herald` on crates.io belongs to an unrelated crate. `git_only` makes release-plz compare with the git tag and release by tagging. A manifest with `publish = false` would also do that for `update`, but then `release` skips the package, so the manifests leave `publish` alone.
+# Herald is consumed as a tagged git dependency, not from a registry: the name `herald` on crates.io belongs to an unrelated crate. `git_only` makes release-plz compare with the git tag and release by tagging. The released package, `herald`, leaves `publish` alone in its manifest, since `release-plz release` skips a package that sets it; every other crate sets it, since release-plz would otherwise try to package those, and they depend on `herald` by path with no version to package against.
 publish = false
 git_only = true
 semver_check = false
