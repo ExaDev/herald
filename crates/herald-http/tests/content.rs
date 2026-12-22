@@ -72,6 +72,7 @@ impl ContentHandler for Files {
                 etag: Some(tag(version)),
                 media_type,
                 length: Some(bytes.len() as u64),
+                location: None,
             };
             if precondition.if_none_match.is_some() && !holds(&precondition, meta.etag.as_deref()) {
                 return Ok(Download::NotModified(meta));
@@ -117,6 +118,8 @@ impl ContentHandler for Files {
                 etag: Some(tag(version)),
                 media_type: upload.media_type.clone(),
                 length: Some(bytes.len() as u64),
+                // A product that keeps a write as a copy names the copy.
+                location: (path == "contested").then(|| "contested.copy".to_owned()),
             };
             stored.insert(path, (bytes, upload.media_type, version));
             Ok(meta)
@@ -238,6 +241,7 @@ async fn bytes_written_are_read_back_whole_with_their_metadata() {
     assert_eq!(written.headers()["etag"], "\"v1\"");
     let meta: Value = written.json().await.unwrap();
     assert_eq!(meta["length"], 22);
+    assert_eq!(meta["location"], Value::Null);
 
     let read = authed(
         Client::new().get(url(&w, "file.read", "a.txt")),
@@ -252,6 +256,15 @@ async fn bytes_written_are_read_back_whole_with_their_metadata() {
     assert_eq!(read.headers()["content-length"], "22");
     // The body arrives in several chunks and is whole.
     assert_eq!(read.text().await.unwrap(), "hello, streaming world");
+}
+
+#[tokio::test]
+async fn a_write_the_product_kept_as_a_copy_names_the_copy() {
+    let w = world(None).await;
+    let written = put(&w, "contested", "mine", &[]).await;
+    assert_eq!(written.status(), 200);
+    let meta: Value = written.json().await.unwrap();
+    assert_eq!(meta["location"], "contested.copy");
 }
 
 #[tokio::test]
