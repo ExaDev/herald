@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.4](https://github.com/ExaDev/herald/compare/herald-cli-v0.1.3...herald-cli-v0.1.4) - 2026-12-22
+
+### Added
+
+- let a product name an option and split a list at a character
+
 ## [0.1.3](https://github.com/ExaDev/herald/compare/herald-cli-v0.1.2...herald-cli-v0.1.3) - 2026-12-22
 
 ### Other
