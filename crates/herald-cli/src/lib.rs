@@ -4,7 +4,7 @@
 //!
 //! A command is named by its capability: `pin.add` is `pin add`, nested under a `pin` command that several capabilities can share. A product renames or aliases a command with [`Overrides`], for example to keep the names it already ships.
 //!
-//! Each property of an input schema's root object is a `--kebab-case` option. A string, integer, number or boolean property takes a typed value (a boolean takes `true` or `false`, and bare `--flag` means true), a string property with an `enum` takes one of its values, and an array of those repeats the option. Anything else, such as an object or a property described by `oneOf`, takes its value as JSON text. A property in the schema's `required` list is a required option. `--input-json` takes the whole input as JSON instead of options.
+//! Each property of an input schema's root object is a `--kebab-case` option. A string, integer, number or boolean property takes a typed value (a boolean takes `true` or `false`, and bare `--flag` means true), a string property with an `enum` takes one of its values, and an array of those repeats the option. A property that may be absent (an `Option` in Rust, written in the schema as `null` beside its type) is read as the property it wraps. Anything else, such as an object or a property described by `oneOf`, takes its value as JSON text. A property in the schema's `required` list is a required option. `--input-json` takes the whole input as JSON instead of options.
 
 use clap::{Arg, ArgAction, ArgMatches, Command, builder::PossibleValuesParser, value_parser};
 use herald::{
@@ -301,11 +301,12 @@ fn kebab(name: &str) -> String {
     out
 }
 
-/// The scalar a schema describes, if it is one: the first type that is not `null`, with an `enum` of strings as a choice.
+/// The scalar a schema describes, if it is one: the first type that is not `null`, with an `enum` of strings as a choice. A `null` among the choices only says the property may be absent.
 fn scalar(schema: &Value) -> Option<Reading> {
     if let Some(choices) = schema.get("enum").and_then(Value::as_array) {
         let names: Option<Vec<String>> = choices
             .iter()
+            .filter(|c| !c.is_null())
             .map(|c| c.as_str().map(str::to_owned))
             .collect();
         return names.map(Reading::Choice);
@@ -327,12 +328,48 @@ fn scalar(schema: &Value) -> Option<Reading> {
     }
 }
 
+/// The schema of a property that may be absent, without the wrapper that says so: `anyOf` or `oneOf` of the real schema and `null` becomes the real schema, which keeps the property's own description.
+fn present(schema: &Value) -> Value {
+    for key in ["anyOf", "oneOf"] {
+        let Some(arms) = schema.get(key).and_then(Value::as_array) else {
+            continue;
+        };
+        let mut others = arms
+            .iter()
+            .filter(|arm| arm.get("type").and_then(Value::as_str) != Some("null"));
+        if arms.len() == 2
+            && let (Some(inner), None) = (others.next(), others.next())
+        {
+            let mut inner = inner.clone();
+            if let (Some(object), Some(description)) =
+                (inner.as_object_mut(), schema.get("description"))
+            {
+                object
+                    .entry("description")
+                    .or_insert_with(|| description.clone());
+            }
+            return inner;
+        }
+    }
+    schema.clone()
+}
+
+/// Whether a schema's type is an array, alone or beside `null`.
+fn is_array(schema: &Value) -> bool {
+    match schema.get("type") {
+        Some(Value::String(kind)) => kind == "array",
+        Some(Value::Array(kinds)) => kinds.iter().any(|kind| kind == "array"),
+        _ => false,
+    }
+}
+
 fn property_of(schema: &Value) -> (Reading, bool) {
+    let schema = &present(schema);
     if let Some(value) = scalar(schema) {
         return (value, false);
     }
-    if schema.get("type").and_then(Value::as_str) == Some("array")
-        && let Some(value) = schema.get("items").and_then(scalar)
+    if is_array(schema)
+        && let Some(value) = schema.get("items").map(present).as_ref().and_then(scalar)
     {
         return (value, true);
     }
@@ -842,5 +879,42 @@ fn human(value: &Value) -> String {
             .join("\n"),
         Value::Array(items) => items.iter().map(human).collect::<Vec<_>>().join("\n"),
         other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn reading(schema: &Value) -> (String, bool) {
+        let (reading, repeated) = property_of(schema);
+        (format!("{reading:?}"), repeated)
+    }
+
+    #[test]
+    fn a_property_that_may_be_absent_is_read_like_one_that_may_not() {
+        let choice = json!({"type": "string", "enum": ["fork", "reject"]});
+        let expected = reading(&choice);
+        assert_eq!(expected.0, r#"Choice(["fork", "reject"])"#);
+        // `Option<enum>` as a type list with a null choice, and as `anyOf` with null.
+        assert_eq!(
+            reading(&json!({"type": ["string", "null"], "enum": ["fork", "reject", null]})),
+            expected
+        );
+        assert_eq!(
+            reading(&json!({"anyOf": [choice, {"type": "null"}]})),
+            expected
+        );
+        // `Option<Vec<String>>`.
+        assert_eq!(
+            reading(&json!({"type": ["array", "null"], "items": {"type": "string"}})),
+            ("Text".to_owned(), true)
+        );
+        // A schema with two real alternatives is still JSON text.
+        assert_eq!(
+            reading(&json!({"anyOf": [{"type": "string"}, {"type": "integer"}]})),
+            ("Json".to_owned(), false)
+        );
     }
 }
