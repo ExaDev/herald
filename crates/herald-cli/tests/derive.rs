@@ -505,3 +505,51 @@ fn a_group_can_carry_help_text_and_only_a_real_group_can() {
         }
     );
 }
+
+#[test]
+fn an_option_can_keep_its_old_name_and_a_list_can_be_comma_separated() {
+    let r = registry(true);
+    let overrides = Overrides::new()
+        .name(
+            id("pin.add"),
+            Naming::new(["pin"])
+                .option("tags", "cap")
+                .delimited("tags", ','),
+        )
+        .name(id("pin.list"), Naming::new(["pin-list"]))
+        .name(id("pin.remove"), Naming::new(["unpin"]));
+    let (app, derived) = app(&r, &overrides);
+    let call = parse(
+        &app,
+        &derived,
+        &["pin", "--path-glob", "a", "--cap", "x,y", "--cap", "z"],
+    );
+    assert_eq!(
+        call.input,
+        json!({"path_glob": "a", "tags": ["x", "y", "z"]})
+    );
+    rejects(&app, &["pin", "--path-glob", "a", "--tags", "x"]);
+    let unknown =
+        Overrides::new().name(id("pin.add"), Naming::new(["pin"]).option("nothing", "cap"));
+    assert_eq!(
+        derive(r.dispatcher.contracts(), &r.exposure, &unknown).unwrap_err(),
+        DeriveError::UnknownOption {
+            capability: id("pin.add"),
+            property: "nothing".into()
+        }
+    );
+    let not_a_list = Overrides::new()
+        .name(
+            id("pin.add"),
+            Naming::new(["pin"]).delimited("path_glob", ','),
+        )
+        .name(id("pin.list"), Naming::new(["pin-list"]))
+        .name(id("pin.remove"), Naming::new(["unpin"]));
+    assert_eq!(
+        derive(r.dispatcher.contracts(), &r.exposure, &not_a_list).unwrap_err(),
+        DeriveError::NotAList {
+            capability: id("pin.add"),
+            property: "path_glob".into()
+        }
+    );
+}
