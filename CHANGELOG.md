@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.3](https://github.com/ExaDev/herald/compare/herald-v0.1.2...herald-v0.1.3) - 2026-12-22
+
+### Added
+
+- guard only Herald's routes in a product's router
+- serve readable content as MCP resources
+- show an operation's progress in a terminal
+- serve streams, live two-way conversations
+- serve content, bytes beside their metadata
+- let a product shape a capability's terminal output
+
+### Other
+
+- release without waiting for a macOS runner
+- pin release-plz 0.5.0 by its digest
+
 ## [0.1.1](https://github.com/ExaDev/herald/compare/herald-v0.1.0...herald-v0.1.1) - 2026-12-21
 
 ### Added
