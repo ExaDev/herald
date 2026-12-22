@@ -486,3 +486,22 @@ fn a_product_without_a_runtime_behind_its_commands_leaves_out_the_key_option() {
             .any(|a| a.get_id() == "key")
     );
 }
+
+#[test]
+fn a_group_can_carry_help_text_and_only_a_real_group_can() {
+    let r = registry(true);
+    let overrides = Overrides::new().group(["pin"], "Keep paths available offline");
+    let (app, _) = app(&r, &overrides);
+    let group = app.find_subcommand("pin").expect("the pin group");
+    assert_eq!(
+        group.get_about().map(ToString::to_string).as_deref(),
+        Some("Keep paths available offline")
+    );
+    let missing = Overrides::new().group(["nothing"], "no such group");
+    assert_eq!(
+        derive(r.dispatcher.contracts(), &r.exposure, &missing).unwrap_err(),
+        DeriveError::UnknownGroup {
+            path: vec!["nothing".into()]
+        }
+    );
+}
