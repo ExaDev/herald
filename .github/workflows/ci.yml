@@ -128,9 +128,16 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: Bump versions
         run: release-plz update
+      # The bump is committed on this run's commit, so it can only be pushed while that commit is the tip of main. When a later merge has moved main, the push is rejected and the run fails after releasing nothing; the run for the newest commit releases everything since the last tag, so this one stands down.
       - name: Commit and push the version bump
         id: bump
         run: |
+          git fetch origin main
+          if [ "$(git rev-parse origin/main)" != "${GITHUB_SHA}" ]; then
+            echo "main has moved past ${GITHUB_SHA}; the run for its newest commit releases"
+            echo "bumped=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add -A
