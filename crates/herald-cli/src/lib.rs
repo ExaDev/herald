@@ -38,6 +38,10 @@ pub struct Naming {
     aliases: Vec<String>,
     /// Input properties taken as positional arguments, in this order, instead of as options.
     positional: Vec<String>,
+    /// Input properties whose option has a name other than the one the property gives it, by property.
+    options: BTreeMap<String, String>,
+    /// List properties whose option takes several values in one argument, split at this character, by property.
+    delimiters: BTreeMap<String, char>,
 }
 
 impl Naming {
@@ -47,7 +51,23 @@ impl Naming {
             path: path.into_iter().map(Into::into).collect(),
             aliases: Vec::new(),
             positional: Vec::new(),
+            options: BTreeMap::new(),
+            delimiters: BTreeMap::new(),
         }
+    }
+
+    /// Names the option for the input property `property` as `--long`, so a product keeps an option such as `--cap` for a property called `capabilities`.
+    #[must_use]
+    pub fn option(mut self, property: impl Into<String>, long: impl Into<String>) -> Self {
+        self.options.insert(property.into(), long.into());
+        self
+    }
+
+    /// Lets the option of the list property `property` take several values in one argument, split at `separator`, as in `--cap status:read,pin:write`. The option can still be repeated.
+    #[must_use]
+    pub fn delimited(mut self, property: impl Into<String>, separator: char) -> Self {
+        self.delimiters.insert(property.into(), separator);
+        self
     }
 
     /// Takes the input property `property` as the next positional argument instead of as an option, so a product keeps a command line such as `pin <path>`. A positional argument is required when the schema requires the property. At most one repeated property can be positional, and it must be the last.
@@ -108,6 +128,16 @@ pub enum DeriveError {
     Collision { path: Vec<String> },
     /// A capability's command path is empty.
     EmptyPath { capability: CapabilityId },
+    /// An option was named, or a list delimited, for an input property the capability does not have.
+    UnknownOption {
+        capability: CapabilityId,
+        property: String,
+    },
+    /// A property was given a delimiter but is not a list.
+    NotAList {
+        capability: CapabilityId,
+        property: String,
+    },
     /// A description was given for a path that no command group has.
     UnknownGroup { path: Vec<String> },
     /// An input property would be an option that a derived command defines itself.
@@ -160,6 +190,22 @@ impl fmt::Display for DeriveError {
                 "capability {}.v{} has no input property `{property}` to take as a positional argument",
                 capability.name, capability.version
             ),
+            Self::UnknownOption {
+                capability,
+                property,
+            } => write!(
+                f,
+                "capability {}.v{} has no input property `{property}` to name an option for",
+                capability.name, capability.version
+            ),
+            Self::NotAList {
+                capability,
+                property,
+            } => write!(
+                f,
+                "capability {}.v{} has an input property `{property}` that is not a list, so it cannot take a delimiter",
+                capability.name, capability.version
+            ),
             Self::UnknownGroup { path } => write!(
                 f,
                 "`{}` is described as a command group, but no command group has that path",
@@ -194,6 +240,7 @@ struct Property {
     option: String,
     value: Reading,
     repeated: bool,
+    delimiter: Option<char>,
 }
 
 #[derive(Clone, Debug)]
@@ -330,6 +377,9 @@ fn argument(
     };
     if property.repeated {
         arg = arg.action(ArgAction::Append);
+        if let Some(separator) = property.delimiter {
+            arg = arg.value_delimiter(separator);
+        }
     }
     arg
 }
@@ -370,7 +420,10 @@ fn leaf(
     let mut taken: Vec<String> = Vec::new();
     if let Some(declared) = schema.get("properties").and_then(Value::as_object) {
         for (property_name, property_schema) in declared {
-            let option = kebab(property_name);
+            let option = naming
+                .and_then(|naming| naming.options.get(property_name))
+                .cloned()
+                .unwrap_or_else(|| kebab(property_name));
             if RESERVED.contains(&option.as_str()) {
                 return Err(DeriveError::ReservedOption { capability, option });
             }
@@ -379,11 +432,19 @@ fn leaf(
             }
             taken.push(option.clone());
             let (value, repeated) = property_of(property_schema);
+            let delimiter = naming.and_then(|naming| naming.delimiters.get(property_name).copied());
+            if delimiter.is_some() && !repeated {
+                return Err(DeriveError::NotAList {
+                    capability,
+                    property: property_name.clone(),
+                });
+            }
             let property = Property {
                 name: property_name.clone(),
                 option,
                 value,
                 repeated,
+                delimiter,
             };
             command = command.arg(
                 argument(
@@ -411,6 +472,18 @@ fn leaf(
             .find(|name| !properties.iter().any(|p| &p.name == *name))
     {
         return Err(DeriveError::UnknownPositional {
+            capability,
+            property: missing.clone(),
+        });
+    }
+    if let Some(naming) = naming
+        && let Some(missing) = naming
+            .options
+            .keys()
+            .chain(naming.delimiters.keys())
+            .find(|name| !properties.iter().any(|p| &p.name == *name))
+    {
+        return Err(DeriveError::UnknownOption {
             capability,
             property: missing.clone(),
         });
