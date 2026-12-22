@@ -39,6 +39,8 @@ pub struct ContentMeta {
     pub media_type: String,
     /// The length in bytes, when it is known before the bytes are sent.
     pub length: Option<u64>,
+    /// Where the bytes are now, when that is not the name the request used. A write that the product kept as a copy beside the thing it was asked to replace names the copy here, so the caller does not mistake it for the original.
+    pub location: Option<String>,
 }
 
 /// What the caller requires of the thing's current state. A handler that finds a precondition false answers with [`ContentFailure::PreconditionFailed`], or for a read whose `if_none_match` holds with [`Download::NotModified`].

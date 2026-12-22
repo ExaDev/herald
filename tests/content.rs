@@ -91,6 +91,7 @@ impl ContentHandler for Product {
                     etag: None,
                     media_type: "text/plain".into(),
                     length: Some(5),
+                    location: None,
                 },
                 body,
             })
@@ -111,6 +112,7 @@ impl ContentHandler for Product {
                 etag: None,
                 media_type: "text/plain".into(),
                 length: None,
+                location: None,
             })
         })
     }

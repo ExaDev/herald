@@ -123,7 +123,7 @@ pub fn routes(service: Arc<Service>, boundary: &Boundary) -> Result<Router, Unbo
     build(service, boundary, None)
 }
 
-/// As [`routes`], and serves streams too: `POST /v1/capabilities/{name}/{version}/stream` answers with a ticket, and `GET /v1/streams` opens the stream the ticket was issued for over WebSocket (see [`mod@streams`]). The boundary's authenticator must be one [`ticketed`] with the same `tickets`, or a browser's WebSocket, which carries no credentials, is refused.
+/// As [`routes`], and serves streams too: `POST /v1/capabilities/{name}/{version}/stream` answers with a ticket, and `GET /v1/streams` opens the stream the ticket was issued for over WebSocket (see `streams`). The boundary's authenticator must be one [`ticketed`] with the same `tickets`, or a browser's WebSocket, which carries no credentials, is refused.
 pub fn routes_with_streams(
     service: Arc<Service>,
     boundary: &Boundary,
@@ -569,7 +569,8 @@ async fn content_write(
                 Json(json!({
                     "etag": meta.etag,
                     "media_type": meta.media_type,
-                    "length": meta.length
+                    "length": meta.length,
+                    "location": meta.location
                 })),
             )
                 .into_response()

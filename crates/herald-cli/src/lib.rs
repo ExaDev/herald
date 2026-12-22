@@ -1,6 +1,6 @@
 //! Command line subcommands derived from Herald contracts, so a product's capability-backed commands cannot drift from the registry: the arguments come from each input schema, the help from its metadata, and `--json`, `--yes` and `--key` from what the contract is.
 //!
-//! [`derive`] reads the contracts exposed on [`Surface::Cli`] and returns a [`Derived`]. A product mounts [`Derived::commands`] next to its own clap commands, matches the command line, and passes the matches to [`Derived::invocation`]. It runs the [`Invocation`] in process with [`invoke`] and prints the [`Rendered`] result. Product workflows that are not capabilities stay ordinary clap commands.
+//! [`derive()`] reads the contracts exposed on [`Surface::Cli`] and returns a [`Derived`]. A product mounts [`Derived::commands`] next to its own clap commands, matches the command line, and passes the matches to [`Derived::invocation`]. It runs the [`Invocation`] in process with [`invoke`] and prints the [`Rendered`] result. Product workflows that are not capabilities stay ordinary clap commands.
 //!
 //! A command is named by its capability: `pin.add` is `pin add`, nested under a `pin` command that several capabilities can share. A product renames or aliases a command with [`Overrides`], for example to keep the names it already ships.
 //!

@@ -32,6 +32,9 @@ jobs:
       - run: cargo fmt --check
       - run: cargo test --workspace --locked
       - run: cargo clippy --workspace --locked --all-targets -- -D warnings
+      - run: cargo doc --workspace --locked --no-deps
+        env:
+          RUSTDOCFLAGS: -D warnings
 
   # Herald is consumed on macOS, Windows, iOS, Android and in browsers, so the suite runs on the desktop platforms and the core crate is type-checked for every other target a consumer ships to.
   # Herald is consumed on macOS, Windows, iOS, Android and in browsers, so the suite runs on the desktop platforms and the core crate is type-checked for every other target a consumer ships to. A release waits for Windows but not for macOS: macOS runners queue for as long as it takes another push to supersede the run, and a release that waited for one would go out only when no one pushed for that long. macOS runs on every push to main and in a manual release.
