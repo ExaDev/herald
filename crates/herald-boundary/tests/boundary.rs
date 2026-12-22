@@ -700,3 +700,60 @@ async fn a_plain_handler_holds_the_slot_while_it_runs_even_though_it_reads_nothi
     gate.notify_one();
     assert_eq!(first.await.unwrap().unwrap().status(), StatusCode::OK);
 }
+
+#[tokio::test]
+async fn loopback_origins_on_any_port_are_served_only_when_the_policy_allows_them() {
+    let app_with = |policy: OriginPolicy| {
+        let routes = Router::new().route(
+            "/whoami",
+            get(|Authenticated(p): Authenticated| async move { p.identity().to_owned() }),
+        );
+        Guarded::new(routes, Boundary::new(tokens(), policy, limits()).unwrap())
+            .into_router_for_tests()
+    };
+    let loopback = [
+        "http://localhost",
+        "http://localhost:5173",
+        "http://127.0.0.1:3000",
+        "http://[::1]:8080",
+    ];
+    let foreign = [
+        "https://localhost:5173",
+        "http://localhost.evil.example",
+        "http://127.0.0.1.evil.example:80",
+        "http://localhost:",
+        "http://localhost:99999",
+        "http://localhost:80/path",
+        "http://[::2]:80",
+        "http://0.0.0.0:80",
+    ];
+    // Not allowed unless asked for: an origin is exact.
+    for origin in loopback {
+        let refused = app_with(policy())
+            .oneshot(request(&[GOOD, ("origin", origin)]))
+            .await
+            .unwrap();
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN, "{origin}");
+    }
+    let allowing = || policy().allowing_loopback_origins();
+    for origin in loopback {
+        let served = app_with(allowing())
+            .oneshot(request(&[GOOD, ("origin", origin)]))
+            .await
+            .unwrap();
+        assert_eq!(served.status(), StatusCode::OK, "{origin}");
+    }
+    for origin in foreign {
+        let refused = app_with(allowing())
+            .oneshot(request(&[GOOD, ("origin", origin)]))
+            .await
+            .unwrap();
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN, "{origin}");
+    }
+    // The listed origin is still served.
+    let listed = app_with(allowing())
+        .oneshot(request(&[GOOD, ("origin", "https://app.example.test")]))
+        .await
+        .unwrap();
+    assert_eq!(listed.status(), StatusCode::OK);
+}

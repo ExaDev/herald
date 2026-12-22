@@ -64,6 +64,7 @@ pub trait Authenticator: Send + Sync {
 pub struct OriginPolicy {
     hosts: BTreeSet<String>,
     origins: BTreeSet<String>,
+    loopback: bool,
 }
 
 /// A policy that would reject every request, admit every request or never match anything, or an authenticator whose challenge cannot be sent.
@@ -91,7 +92,18 @@ impl OriginPolicy {
                 "an origin must be http or https, lower case, with a host, an optional port and nothing else",
             ));
         }
-        Ok(Self { hosts, origins })
+        Ok(Self {
+            hosts,
+            origins,
+            loopback: false,
+        })
+    }
+
+    /// Also admits a browser origin on this machine, on any port: `http://localhost`, `http://127.0.0.1` or `http://[::1]`. For a daemon whose operator runs a web client from a development server on a port nobody can list ahead of time. It admits only a page served from the machine the daemon runs on, which is what a loopback origin is.
+    #[must_use]
+    pub fn allowing_loopback_origins(mut self) -> Self {
+        self.loopback = true;
+        self
     }
 
     /// The served hosts, for handing the same list to an SDK that also checks them.
@@ -114,10 +126,9 @@ impl OriginPolicy {
         let host_ok = request_host.is_some_and(|host| self.hosts.contains(host));
         let origin_ok = match headers.get(header::ORIGIN) {
             None => true,
-            Some(origin) => origin
-                .to_str()
-                .ok()
-                .is_some_and(|origin| self.origins.contains(origin)),
+            Some(origin) => origin.to_str().ok().is_some_and(|origin| {
+                self.origins.contains(origin) || (self.loopback && is_loopback_origin(origin))
+            }),
         };
         host_ok && origin_ok
     }
@@ -140,6 +151,29 @@ fn is_host(value: &str) -> bool {
         && value
             .rsplit_once(':')
             .is_none_or(|(_, port)| port.contains(']') || port.parse::<u16>().is_ok())
+}
+
+/// An `http` origin on this machine: `localhost`, `127.0.0.1` or `[::1]`, with any port and nothing else.
+fn is_loopback_origin(origin: &str) -> bool {
+    let Some(rest) = origin.strip_prefix("http://") else {
+        return false;
+    };
+    let (host, port) = match rest.strip_prefix('[') {
+        Some(bracketed) => match bracketed.split_once(']') {
+            Some((host, after)) => (format!("[{host}]"), after.strip_prefix(':')),
+            None => return false,
+        },
+        None => match rest.split_once(':') {
+            Some((host, port)) => (host.to_owned(), Some(port)),
+            None => (rest.to_owned(), None),
+        },
+    };
+    matches!(host.as_str(), "localhost" | "127.0.0.1" | "[::1]")
+        && port.is_none_or(|port| {
+            !port.is_empty()
+                && port.bytes().all(|b| b.is_ascii_digit())
+                && port.parse::<u16>().is_ok()
+        })
 }
 
 fn is_origin(value: &str) -> bool {
