@@ -24,6 +24,7 @@ const RESERVED: [&str; 4] = ["json", "yes", "key", "input-json"];
 pub struct Overrides {
     names: BTreeMap<CapabilityId, Naming>,
     renderers: BTreeMap<CapabilityId, Renderer>,
+    groups: BTreeMap<Vec<String>, String>,
     keyless: bool,
 }
 
@@ -81,6 +82,18 @@ impl Overrides {
         self
     }
 
+    /// Describes the command group at `path`, the command that only holds other commands (`cache` over `cache warm`), so it has help text of its own. A path that is not a group is refused when the commands are derived.
+    #[must_use]
+    pub fn group(
+        mut self,
+        path: impl IntoIterator<Item = impl Into<String>>,
+        about: impl Into<String>,
+    ) -> Self {
+        self.groups
+            .insert(path.into_iter().map(Into::into).collect(), about.into());
+        self
+    }
+
     /// Shows the successful result of `capability` as `renderer` writes it, instead of as `key: value` lines. `--json` still prints the JSON, so a script never depends on the wording.
     pub fn human(mut self, capability: CapabilityId, renderer: Renderer) -> Self {
         self.renderers.insert(capability, renderer);
@@ -95,6 +108,8 @@ pub enum DeriveError {
     Collision { path: Vec<String> },
     /// A capability's command path is empty.
     EmptyPath { capability: CapabilityId },
+    /// A description was given for a path that no command group has.
+    UnknownGroup { path: Vec<String> },
     /// An input property would be an option that a derived command defines itself.
     ReservedOption {
         capability: CapabilityId,
@@ -144,6 +159,11 @@ impl fmt::Display for DeriveError {
                 f,
                 "capability {}.v{} has no input property `{property}` to take as a positional argument",
                 capability.name, capability.version
+            ),
+            Self::UnknownGroup { path } => write!(
+                f,
+                "`{}` is described as a command group, but no command group has that path",
+                path.join(" ")
             ),
             Self::NotAnObject { capability } => write!(
                 f,
@@ -480,15 +500,25 @@ pub fn derive<'a>(
             }
         }
     }
+    let commands = group(leaves, &mut Vec::new(), &overrides.groups);
+    for path in overrides.groups.keys() {
+        if !commands_hold_group(&commands, path) {
+            return Err(DeriveError::UnknownGroup { path: path.clone() });
+        }
+    }
     Ok(Derived {
-        commands: group(leaves),
+        commands,
         routes,
         renderers: overrides.renderers.clone(),
     })
 }
 
 /// Nests leaves under the commands their paths share.
-fn group(leaves: Vec<(Vec<String>, Command)>) -> Vec<Command> {
+fn group(
+    leaves: Vec<(Vec<String>, Command)>,
+    prefix: &mut Vec<String>,
+    abouts: &BTreeMap<Vec<String>, String>,
+) -> Vec<Command> {
     let mut order: Vec<String> = Vec::new();
     let mut tops: BTreeMap<String, Vec<(Vec<String>, Command)>> = BTreeMap::new();
     for (path, command) in leaves {
@@ -508,18 +538,40 @@ fn group(leaves: Vec<(Vec<String>, Command)>) -> Vec<Command> {
                 let (_, command) = members.into_iter().next().expect("one member");
                 return command;
             }
+            prefix.push(head.clone());
             let children = group(
                 members
                     .into_iter()
                     .filter(|(rest, _)| !rest.is_empty())
                     .collect(),
+                prefix,
+                abouts,
             );
-            Command::new(head)
+            let mut command = Command::new(head)
                 .subcommand_required(true)
                 .arg_required_else_help(true)
-                .subcommands(children)
+                .subcommands(children);
+            if let Some(about) = abouts.get(prefix.as_slice()) {
+                command = command.about(about.clone());
+            }
+            prefix.pop();
+            command
         })
         .collect()
+}
+
+/// Whether `path` names a group (a command with subcommands) among `commands`.
+fn commands_hold_group(commands: &[Command], path: &[String]) -> bool {
+    let Some((head, rest)) = path.split_first() else {
+        return false;
+    };
+    commands
+        .iter()
+        .find(|command| command.get_name() == head)
+        .is_some_and(|command| {
+            let children: Vec<Command> = command.get_subcommands().cloned().collect();
+            !children.is_empty() && (rest.is_empty() || commands_hold_group(&children, rest))
+        })
 }
 
 impl Derived {
