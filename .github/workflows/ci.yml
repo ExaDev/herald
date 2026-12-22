@@ -34,14 +34,20 @@ jobs:
       - run: cargo clippy --workspace --locked --all-targets -- -D warnings
 
   # Herald is consumed on macOS, Windows, iOS, Android and in browsers, so the suite runs on the desktop platforms and the core crate is type-checked for every other target a consumer ships to.
-  # A pull request runs the suite on Windows; macOS runners queue for longer than a job may wait and are cancelled unassigned, so macOS runs on main and in a manual release, where the release job needs it.
-  test-platform:
-    name: Test (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: ${{ fromJSON(github.event_name == 'pull_request' && '["windows-latest"]' || '["macos-latest","windows-latest"]') }}
+  # Herald is consumed on macOS, Windows, iOS, Android and in browsers, so the suite runs on the desktop platforms and the core crate is type-checked for every other target a consumer ships to. A release waits for Windows but not for macOS: macOS runners queue for as long as it takes another push to supersede the run, and a release that waited for one would go out only when no one pushed for that long. macOS runs on every push to main and in a manual release.
+  test-windows:
+    name: Test (windows-latest)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+      - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
+      - run: cargo test --workspace --locked
+
+  test-macos:
+    name: Test (macos-latest)
+    if: github.event_name != 'pull_request'
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
@@ -95,7 +101,7 @@ jobs:
   # Tags and GitHub releases only: Herald is not published to a registry, so a consumer depends on the release tag. release-plz derives the next version from the conventional commits since the last tag.
   release:
     name: Release
-    needs: [check, test-platform, check-target, wasm-test]
+    needs: [check, test-windows, check-target, wasm-test]
     if: >
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'push' ||
