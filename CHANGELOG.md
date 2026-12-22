@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.5](https://github.com/ExaDev/herald/compare/herald-v0.1.4...herald-v0.1.5) - 2026-12-22
+
+### Added
+
+- *(content)* name where a write that was kept as a copy landed
+
 ## [0.1.4](https://github.com/ExaDev/herald/compare/herald-v0.1.3...herald-v0.1.4) - 2026-12-22
 
 ### Other
