@@ -384,6 +384,13 @@ impl Boundary {
     }
 }
 
+/// Puts only `routes` behind `boundary`, for a product that serves Herald's routes next to routes of its own that authenticate some other way (a health probe, a login) and so cannot all be in a [`Guarded`]. The routes' own fallback, which a router like [`herald-http`'s](https://docs.rs/herald-http) sets for its prefix, answers inside the guard; whatever the product serves is outside it.
+///
+/// Merge the result into the product's router. Nothing in the product's router is touched by the guard.
+pub fn guard_routes(routes: Router, boundary: Arc<Boundary>) -> Router {
+    routes.layer(from_fn_with_state(boundary, Boundary::guard))
+}
+
 /// Routes that will be served behind the boundary, including the paths and methods they do not match. The guard and the typed not-found and method-not-allowed answers are applied once, when the router is finished, so routes from several adapters (each built without a fallback of its own) compose with [`Guarded::merge`] and nothing can be added outside the guard afterwards.
 pub struct Guarded {
     routes: Router,
