@@ -40,3 +40,13 @@ version_group = "workspace"
 name = "herald-sqlite"
 release = false
 version_group = "workspace"
+
+[[package]]
+name = "herald-cli"
+# Its release notes list the library's changes too, since they ship in it. `scripts/check-release-changelog.py` fails CI when this falls behind the manifest.
+changelog_include = ["herald"]
+
+[[package]]
+name = "herald-tui"
+# Its release notes list the library's changes too, since they ship in it. `scripts/check-release-changelog.py` fails CI when this falls behind the manifest.
+changelog_include = ["herald"]
