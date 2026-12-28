@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.7](https://github.com/ExaDev/herald/compare/herald-cli-v0.1.6...herald-cli-v0.1.7) - 2026-12-28
+
+### Fixed
+
+- *(release)* list every shipped crate in release notes
+
 ## [0.1.6](https://github.com/ExaDev/herald/compare/herald-cli-v0.1.5...herald-cli-v0.1.6) - 2026-12-22
 
 ### Added
